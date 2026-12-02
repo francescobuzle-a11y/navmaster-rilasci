@@ -156,7 +156,7 @@ jobs:
           ISO=$(python3 -c 'import json,sys; r=sys.argv[1]; print("IT" if r=="test" else next((c["iso"] for c in json.load(open(sys.argv[2])) if c["id"]==r), ""))' "${{ matrix.region }}" "$GITHUB_WORKSPACE/data/countries.json")
           COUNTRY=""; [ -n "$ISO" ] && COUNTRY="--country=$ISO"
           echo "Paese dei limiti legali: ${ISO:-nessuno}"
-          date; JAVA_OPTS="-Xmx${MEM}g -XX:+UseParallelGC" $GITHUB_WORKSPACE/engine/engine-cli/build/install/engine-cli/bin/engine-cli import roads.osm.pbf nm $MMAP $COUNTRY ${DEM_OPT:-} 2>&1 | awk '{ print strftime("%H:%M:%S"), $0; fflush() }'; date
+          date; JAVA_OPTS="-Xmx${MEM}g -XX:+UseParallelGC" $GITHUB_WORKSPACE/engine/engine-cli/build/install/engine-cli/bin/engine-cli import roads.osm.pbf nm $MMAP $COUNTRY ${DEM_OPT:-} --report=/mnt/w/segnalazioni/camion-${{ matrix.region }}.tsv 2>&1 | awk '{ print strftime("%H:%M:%S"), $0; fflush() }'; date
           test -f nm/profiles && test -f nm/edges && test -f nm/guidance
           rm -f roads.osm.pbf
           rm -rf /mnt/w/dem
@@ -264,6 +264,22 @@ jobs:
             echo "upload failed (attempt $t), again in $((t * 30)) s"; sleep $((t * 30))
           done
           [ -n "$ok" ]
+      # the report of the import (engine DetourScan): the barriers and the bans that close the lorry on main
+      # roads and lorry lanes, each with the lorry's detour, to check in OpenStreetMap; one file per
+      # country in the release segnalazioni-grafi (not a data package: the app never reads it)
+      - name: Segnalazioni per OpenStreetMap (camion)
+        if: always()
+        working-directory: /mnt/w
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          F=segnalazioni/camion-${{ matrix.region }}.tsv
+          [ -f "$F" ] || { echo "nessun rapporto (motore senza --report o import fallito)"; exit 0; }
+          R="${{ github.repository }}"
+          gh release view segnalazioni-grafi -R "$R" >/dev/null 2>&1 || gh release create segnalazioni-grafi -R "$R" --latest=false \
+            --title "Segnalazioni dei grafi" --notes "Per ogni Paese (camion-<paese>.tsv): le barriere e i divieti che chiudono il camion sulle strade principali e sulle corsie dei camion, con la sua deviazione, dalla più lunga. Da controllare in OpenStreetMap. Dati © OpenStreetMap contributors (ODbL)." || true
+          for t in 1 2 3; do gh release upload segnalazioni-grafi "$F" -R "$R" --clobber && break; sleep $((t * 20)); done
+          { echo "### Camion: punti chiusi su strade principali, ${{ matrix.region }} ($(($(wc -l < "$F") - 1)) righe)"; echo; echo '```'; head -26 "$F" | cut -f1-8; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   after:
     needs: [plan, graph]
