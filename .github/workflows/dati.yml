@@ -1,0 +1,290 @@
+# Runs in the public repository navmaster-rilasci; the code is checked out from the private repository navmaster (deploy key APP_DEPLOY_KEY).
+# Offline data packages for the tablet, one per European country (plus a small test area used by
+# the emulator): vector map, POI, places and address book (the routing graph, with the heavy-vehicle
+# limits and the physical difficulties of the roads, comes from grafo-nm.yml; the speed cameras from
+# autovelox.yml). limiti.sqlite and criticita.sqlite are no longer built: the app stopped downloading
+# them when the engine's graph took over their data.
+#
+# Every package is published on a fixed release tag (dati-<country>) with a manifest.json; files
+# over GitHub's 2 GB limit are split into parts that the app joins. catalogo.yml then rebuilds the
+# list of countries the app shows.
+name: Dati offline
+
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        description: "Paesi separati da virgola (es. romania,italy,test) oppure europa"
+        default: "romania,italy,test"
+  schedule:
+    - cron: "0 2 1 * *"   # every month, all of Europe
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  PLANETILER: https://github.com/onthegomap/planetiler/releases/download/v0.10.2/planetiler.jar
+  GO_PMTILES: https://github.com/protomaps/go-pmtiles/releases/download/v1.28.0/go-pmtiles_1.28.0_Linux_x86_64.tar.gz
+  GEOFABRIK: https://download.geofabrik.de/europe
+  TEST_BBOX: "12.30,43.85,12.72,44.12"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      regions: ${{ steps.m.outputs.regions }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navmaster
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          ref: main
+      - id: m
+        run: |
+          python3 - "${{ github.event.inputs.region || 'europa' }}" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, sys
+          want = sys.argv[1].strip().lower()
+          countries = [c["id"] for c in json.load(open("data/countries.json"))]
+          if want in ("europa", "tutti", "all"):
+              sel = countries + ["test"]
+          else:
+              sel = [x.strip() for x in want.split(",") if x.strip() and (x.strip() in countries or x.strip() == "test")]
+          print("regions=" + json.dumps(sel))
+          PY
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      # 20 jobs at once is the account limit: leave room for the app build and the unpacking
+      max-parallel: 15
+      matrix:
+        region: ${{ fromJson(needs.plan.outputs.regions) }}
+        part: [mappa, dati]
+    steps:
+      - name: Libera spazio sul disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift || true
+          df -h / /mnt
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navmaster
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          ref: main
+      - name: Estratto OSM
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool >/dev/null
+          # Geofabrik, else geo2day.com, openstreetmap.fr, Europe from the GWDG mirror (data/osm_extract.sh)
+          if [ "${{ matrix.region }}" = "test" ]; then
+            bash data/osm_extract.sh italy src.osm.pbf
+            osmium extract -b "$TEST_BBOX" src.osm.pbf -o region.osm.pbf --overwrite
+            rm src.osm.pbf
+          else
+            bash data/osm_extract.sh "${{ matrix.region }}" region.osm.pbf
+          fi
+          ls -la region.osm.pbf
+          echo "PBF_MB=$(( $(stat -c%s region.osm.pbf) / 1000000 ))" >> $GITHUB_ENV
+          mkdir -p out
+
+      # ------------------------------------------------------------------ map (vector tiles)
+      - uses: actions/setup-java@v4
+        if: matrix.part == 'mappa'
+        with: {distribution: temurin, java-version: "21"}
+      - name: Mappa vettoriale (Planetiler → PMTiles)
+        if: matrix.part == 'mappa'
+        run: |
+          curl -fsSL -o planetiler.jar "$PLANETILER"
+          HEAP=$([ "$PBF_MB" -gt 1500 ] && echo 12g || echo 5g)
+          # without the layers the app does not draw (peaks, house numbers, airports), then only the
+          # classes the style shows (data/slim_tiles.py), then PMTiles for the tablet
+          java -Xmx$HEAP -jar planetiler.jar --osm-path=region.osm.pbf --output=mappa.mbtiles \
+            --download --force --languages=it,en,ro,de,fr --maxzoom=14 --nodemap-type=sparsearray --storage=mmap \
+            --exclude-layers=mountain_peak,housenumber,aeroway,aerodrome_label
+          python3 data/slim_tiles.py mappa.mbtiles
+          curl -fsSL "$GO_PMTILES" | tar -xzf - pmtiles
+          ./pmtiles convert mappa.mbtiles out/mappa.pmtiles
+          rm -f mappa.mbtiles
+          ls -la out
+
+      # ------------------------------------------------------------------ everything else
+      - name: Punti di interesse per camion, bus, camper e auto
+        if: matrix.part == 'dati'
+        run: |
+          osmium tags-filter region.osm.pbf \
+            nwr/amenity=fuel,parking,restaurant,fast_food,cafe,toilets,shower,car_wash,weighbridge,atm,bank,pharmacy,hospital,sanitary_dump_station,charging_station,water_point \
+            nwr/highway=rest_area,services nwr/shop=supermarket,tyres,truck_repair,car_repair \
+            nwr/tourism=hotel,motel,caravan_site,camp_site,picnic_site nwr/shop=caravan,camping nwr/barrier=border_control nwr/craft=truck_repair \
+            -o poi.osm.pbf --overwrite
+          osmium export poi.osm.pbf -f geojsonseq --add-unique-id=type_id \
+            --format-option print_record_separator=false -o poi.geojsonseq --overwrite
+          python3 data/build_poi.py poi.geojsonseq out/poi.sqlite "${{ matrix.region }}"
+          # more places from Overture Maps where OpenStreetMap has none (never blocks the package), only
+          # inside the outline Geofabrik cuts the region with (data/region_area.py): the box of the OSM
+          # places was stretched over half of Europe by one far object of the extract
+          python3 -m pip install --quiet --break-system-packages duckdb shapely || python3 -m pip install --quiet duckdb shapely || true
+          curl -fsSL --connect-timeout 30 --max-time 300 --retry 5 --retry-delay 30 --retry-all-errors --retry-connrefused --max-redirs 5 -o geofabrik-index.json "https://download.geofabrik.de/index-v1.json" \
+            || cp data/outlines.geojson geofabrik-index.json   # the same outlines, saved in the repo
+          timeout 1500 python3 data/merge_overture.py out/poi.sqlite "${{ matrix.region }}" --area=geofabrik-index.json || true
+          rm -f poi.osm.pbf poi.geojsonseq
+      - name: Luoghi (aziende, negozi, posti) per la ricerca per nome sul tablet
+        if: matrix.part == 'dati'
+        run: |
+          osmium tags-filter region.osm.pbf \
+            nwr/amenity nwr/shop nwr/office nwr/craft nwr/tourism nwr/leisure nwr/industrial nwr/man_made nwr/healthcare \
+            nwr/historic nwr/club nwr/emergency nwr/aeroway nwr/railway nwr/public_transport nwr/military nwr/power=plant \
+            nwr/sport nwr/attraction nwr/place=farm nwr/water=harbour \
+            nwr/landuse=industrial,commercial,retail,farmyard,quarry,port,military,landfill \
+            nwr/building=industrial,warehouse,commercial,office,retail,supermarket,hotel,factory,hangar,farm,church,school,hospital,train_station,transportation,public,civic,sports_hall,stadium,university,kindergarten,government \
+            nwr/natural=peak,spring,beach,cave_entrance,volcano,bay,waterfall \
+            -o places.osm.pbf --overwrite
+          osmium export places.osm.pbf -f geojsonseq --add-unique-id=type_id \
+            --format-option print_record_separator=false -o places.geojsonseq --overwrite
+          # OpenStreetMap, then the places of Overture Maps (DuckDB; without network only OpenStreetMap)
+          timeout 2700 python3 tools/places/build_places.py places.geojsonseq out/luoghi.sqlite "${{ matrix.region }}" --overture --area=geofabrik-index.json || \
+            python3 tools/places/build_places.py places.geojsonseq out/luoghi.sqlite "${{ matrix.region }}" --area=geofabrik-index.json
+          rm -f places.osm.pbf places.geojsonseq
+      - name: Strade (per gli indirizzi)
+        if: matrix.part == 'dati'
+        run: |
+          cat > roads-cfg.json <<'EOF'
+          {"attributes": {"type": false, "id": true},
+           "include_tags": ["highway", "name", "ref", "width", "width:carriageway", "est_width", "lanes", "oneway",
+                            "junction", "surface", "smoothness", "tracktype", "incline", "narrow", "ford", "service",
+                            "hgv", "maxspeed"]}
+          EOF
+          osmium tags-filter region.osm.pbf w/highway -o roads.osm.pbf --overwrite
+          osmium export roads.osm.pbf -c roads-cfg.json -f geojsonseq --geometry-types=linestring \
+            --add-unique-id=type_id --format-option print_record_separator=false -o roads.geojsonseq --overwrite
+          rm -f roads.osm.pbf
+          ls -la roads.geojsonseq
+      - name: Indirizzi (Paese → città → via → civico)
+        if: matrix.part == 'dati'
+        run: |
+          python3 -m pip install --quiet --break-system-packages shapely 2>/dev/null || python3 -m pip install --quiet shapely
+          osmium tags-filter region.osm.pbf nwr/place=city,town,village,hamlet,suburb,quarter,isolated_dwelling -o places.osm.pbf --overwrite
+          osmium export places.osm.pbf -f geojsonseq --format-option print_record_separator=false -o places.geojsonseq --overwrite
+          osmium tags-filter region.osm.pbf nwr/addr:housenumber -o addr.osm.pbf --overwrite
+          cat > addr-cfg.json <<'EOF'
+          {"attributes": {"type": false, "id": false},
+           "include_tags": ["addr:housenumber", "addr:street", "addr:place", "addr:city"]}
+          EOF
+          osmium export addr.osm.pbf -c addr-cfg.json -f geojsonseq --format-option print_record_separator=false -o addr.geojsonseq --overwrite
+          osmium tags-filter region.osm.pbf r/admin_level=4 -o admin.osm.pbf --overwrite
+          osmium export admin.osm.pbf -f geojsonseq --geometry-types=polygon --format-option print_record_separator=false -o admin.geojsonseq --overwrite
+          python3 data/build_addresses.py places.geojsonseq roads.geojsonseq addr.geojsonseq admin.geojsonseq out/indirizzi.sqlite "${{ matrix.region }}"
+          rm -f places.* addr.* admin.* roads.geojsonseq
+      - name: Dividi i file oltre 1,9 GB
+        run: |
+          cd out
+          for f in *; do
+            if [ "$(stat -c%s "$f")" -gt 1990000000 ]; then
+              split -b 1900m -d -a 2 "$f" "$f.part"
+              rm "$f"
+            fi
+          done
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: "out-${{ matrix.region }}-${{ matrix.part }}"
+          path: out/*
+          retention-days: 3
+          compression-level: 0
+
+  publish:
+    needs: [plan, build]
+    if: always()
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        region: ${{ fromJson(needs.plan.outputs.regions) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navmaster
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "out-${{ matrix.region }}-*"
+          merge-multiple: true
+          path: pkg
+      - name: Manifesto del pacchetto
+        id: man
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the engine graph of the country (made by grafo-nm.yml) stays in the package
+          gh release download "dati-${{ matrix.region }}" -R "${{ github.repository }}" -p manifest.json -D old 2>/dev/null || true
+          # a package is published only when both halves are there: the map, and the data (indirizzi.sqlite
+          # is the last file of that half); otherwise the publish step would delete the other half's files
+          # from the release (the routing graph comes from grafo-nm.yml)
+          have() { ls pkg/$1* >/dev/null 2>&1; }
+          if ! have mappa.pmtiles || ! have indirizzi.sqlite; then echo "none=1" >> $GITHUB_OUTPUT; ls -la pkg || true; exit 0; fi
+          python3 - <<'PY'
+          import hashlib, json, os, re, time
+          region = "${{ matrix.region }}"
+          names = {c["id"]: c["name"] for c in json.load(open("data/countries.json"))}
+          groups = {}
+          for f in sorted(os.listdir("pkg")):
+              groups.setdefault(re.sub(r"\.part\d+$", "", f), []).append(f)
+          items = []
+          for base, parts in sorted(groups.items()):
+              plist, total = [], 0
+              for p in sorted(parts):
+                  path = os.path.join("pkg", p)
+                  h = hashlib.sha256()
+                  with open(path, "rb") as fh:
+                      for chunk in iter(lambda: fh.read(1 << 20), b""):
+                          h.update(chunk)
+                  size = os.path.getsize(path)
+                  total += size
+                  plist.append({"name": p, "size": size, "sha256": h.hexdigest()})
+              items.append({"file": base, "size": total, "parts": plist})
+          nm_keep, nm_version = [], ""
+          if os.path.exists("old/manifest.json"):
+              old = json.load(open("old/manifest.json"))
+              nm_keep = [f for f in old.get("files", []) if f["file"] == "nm.tar.gz"]
+              nm_version = old.get("engine", "")
+          items += nm_keep
+          manifest = {"region": region, "label": names.get(region, "Prova Rimini / San Marino"),
+                      "built": time.strftime("%Y-%m-%d"), "routing": "navmaster", "format": 3, "files": items}
+          if nm_keep:
+              manifest["engine"] = nm_version
+          json.dump(manifest, open("pkg/manifest.json", "w"), indent=1)
+          print(json.dumps(manifest, indent=1))
+          PY
+      - name: Pubblica il pacchetto (release dati-${{ matrix.region }})
+        if: steps.man.outputs.none != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="dati-${{ matrix.region }}"
+          R="${{ github.repository }}"
+          if gh release view "$TAG" -R "$R" >/dev/null 2>&1; then
+            # the release stays: the engine graph (grafo-nm.yml) is kept, the other old files go
+            for a in $(gh release view "$TAG" -R "$R" --json assets -q '.assets[].name'); do
+              case "$a" in nm.tar.gz*) continue ;; esac
+              [ -f "pkg/$a" ] || gh release delete-asset "$TAG" "$a" -R "$R" --yes
+            done
+            gh release upload "$TAG" pkg/* -R "$R" --clobber
+            gh release edit "$TAG" -R "$R" --title "Dati offline ${{ matrix.region }} $(date +%Y-%m-%d)"
+          else
+            gh release create "$TAG" pkg/* -R "$R" --title "Dati offline ${{ matrix.region }} $(date +%Y-%m-%d)" \
+              --notes "Mappa (PMTiles), POI, luoghi e indirizzi per mezzi pesanti. Dati © OpenStreetMap contributors (ODbL)." \
+              --latest=false
+          fi
+
+  catalog:
+    needs: publish
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggiorna il catalogo dei Paesi
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run catalogo.yml --repo "${{ github.repository }}" --ref main

@@ -1,0 +1,207 @@
+# Builds the NavMaster APK, publishes it as a release (app-N) and runs it on an Android
+# emulator with the small offline test package, adding the screenshots to the release.
+name: App Android
+
+# Runs in the public repository navmaster-rilasci: the code comes from the private repository
+# navmaster (read-only deploy key APP_DEPLOY_KEY), the APK is published here as app-N, where
+# N = run number + 322 (the private repository's builds stopped at 322), versionCode N + 100.
+on:
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: "Ramo, tag o commit del codice dell'app (repository privato navmaster)"
+        default: "main"
+      preview:
+        description: "Prova sull'emulatore con gli screenshot (circa 30 minuti)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navmaster
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          ref: ${{ inputs.app_ref || 'main' }}
+      - name: Numero della build
+        run: |
+          N=$(( ${{ github.run_number }} + 322 ))
+          echo "N=$N" >> $GITHUB_ENV
+          echo "NM_BUILD_NUMBER=$N" >> $GITHUB_ENV
+          echo "APP_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
+          echo "build $N, app $(git rev-parse --short HEAD)"
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "21"}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: "9.2.1"}
+
+      - name: Caratteri per le scritte della mappa (Noto Sans, OFL)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/protomaps/basemaps-assets /tmp/assets
+          cd /tmp/assets
+          git sparse-checkout set "fonts/Noto Sans Regular" "fonts/Noto Sans Medium" "fonts/Noto Sans Italic"
+          G="$GITHUB_WORKSPACE/app/src/main/assets/glyphs"
+          mkdir -p "$G"
+          for f in Regular Medium Italic; do cp -r "fonts/Noto Sans $f" "$G/NotoSans$f"; done
+          cp fonts/OFL.txt "$G/" 2>/dev/null || true
+          ls "$GITHUB_WORKSPACE/app/src/main/assets/glyphs"
+
+      - name: Stile mappa (genera e verifica)
+        run: |
+          python3 data/style/make_style.py app/src/main/assets/style
+          npx --yes -p @maplibre/maplibre-gl-style-spec gl-style-validate app/src/main/assets/style/style-day.json app/src/main/assets/style/style-night.json
+
+      # the engine from its repository (main): its tests, then the jar the app is built with (the
+      # jar in app/libs is only for building on a computer without the engine)
+      - name: Motore (navmaster-engine)
+        uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navmaster-engine
+          ref: main
+          path: engine
+      - name: Motore, prove e jar per l'app
+        working-directory: engine
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon -q :engine-core:test || { for f in engine-core/build/test-results/test/*.xml; do grep -q "<failure" "$f" && { echo "== $f"; grep -A6 "<failure" "$f" | head -14; }; done; exit 1; }
+          ./gradlew --no-daemon -q :engine-core:androidJar
+          cp engine-core/build/libs/navmaster-engine-core.jar "$GITHUB_WORKSPACE/app/libs/navmaster-engine-core.jar"
+          echo "motore $(git rev-parse --short HEAD)"; ls -la "$GITHUB_WORKSPACE/app/libs/"
+
+      - name: Compila APK
+        # service keys from the repository secrets (empty when not set): openrouteservice online routing;
+        # TomTom and HERE are left empty on purpose: every driver types the keys of his own free
+        # accounts on the tablet. The free allowances of those accounts from the repository variables
+        # (defaults 200000 TomTom tiles, 5000 HERE traffic and 30000 HERE searches a month, 1000 HERE
+        # requests a day, when not set)
+        env:
+          ORS_KEY: ${{ secrets.ORS_KEY }}
+          TOMTOM_KEY: ${{ secrets.TOMTOM_KEY }}
+          HERE_KEY: ${{ secrets.HERE_KEY }}
+          TOMTOM_MONTH_FREE: ${{ vars.TOMTOM_MONTH_FREE }}
+          HERE_MONTH_FREE: ${{ vars.HERE_MONTH_FREE }}
+          HERE_SEARCH_MONTH_FREE: ${{ vars.HERE_SEARCH_MONTH_FREE }}
+          HERE_DAY_FREE: ${{ vars.HERE_DAY_FREE }}
+        run: gradle :app:assembleRelease --stacktrace --no-daemon
+
+      # the rules of the free search (legal forms, synonyms, typos, the town in the query, the HERE
+      # answers): pure Kotlin, a minute, no emulator; a broken rule stops the APK
+      - name: Prove della ricerca
+        run: |
+          gradle :app:testDebugUnitTest --tests 'app.navmaster.truck.search.*' --tests 'app.navmaster.truck.live.*' --tests 'app.navmaster.truck.routing.OrsGuideNumbersTest' --tests 'app.navmaster.truck.data.GithubDnsTest' --tests 'app.navmaster.truck.limits.AlertsTest' --no-daemon -q || {
+            for f in app/build/test-results/testDebugUnitTest/*.xml; do grep -q "<failure" "$f" && { echo "== $f"; grep -A6 "<failure" "$f" | head -20; }; done; exit 1; }
+
+      - name: Pubblica APK (release app-${{ env.N }})
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk out/NavMaster-${{ env.N }}.apk
+          ls -la out
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-${{ env.N }}
+          name: NavMaster ${{ env.N }}
+          body: |
+            App NavMaster (MapLibre + motore NavMaster con la logica di openrouteservice + Ferrostar). Installa l'APK sul tablet.
+            Commit di navmaster: ${{ env.APP_SHA }}
+          files: out/*.apk
+          make_latest: true
+      - uses: actions/upload-artifact@v4
+        with: {name: apk, path: out/*.apk, retention-days: 5}
+
+      # the screenshot tests of the driving screen (Robolectric, a few minutes, no emulator): only
+      # when the bundle asks for them with [ui] in its message; the pictures and the outcome go into
+      # the release of this build
+      - name: Prove grafiche (solo con [ui] nel messaggio)
+        id: ui
+        continue-on-error: true
+        run: |
+          git log -1 --format=%B | grep -qF '[ui]' || { echo "nessuna prova grafica richiesta"; exit 0; }
+          echo "ran=1" >> $GITHUB_OUTPUT
+          RV=$(curl -sf https://repo1.maven.org/maven2/org/robolectric/robolectric/maven-metadata.xml | grep -o '<version>[^<]*' | sed 's/<version>//' | grep -vE 'alpha|beta|rc|SNAPSHOT' | tail -1)
+          echo "Robolectric ${RV:-predefinito}"
+          mkdir -p shots
+          set +e
+          gradle :app:testDebugUnitTest --tests 'app.navmaster.truck.ui.*' ${RV:+-ProbolectricVersion=$RV} --no-daemon --stacktrace > shots/ui-test-log.txt 2>&1
+          rc=$?
+          set -e
+          tail -60 shots/ui-test-log.txt
+          cp app/build/shots/*.png app/build/shots/*.txt shots/ 2>/dev/null || true
+          for f in app/build/test-results/testDebugUnitTest/*.xml; do [ -f "$f" ] && cp "$f" shots/; done
+          (cd shots && ls -la)
+          echo "esito gradle: $rc" >> shots/ui-test-log.txt
+      - name: Prove grafiche nella release
+        if: steps.ui.outputs.ran == '1'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-${{ env.N }}
+          files: |
+            shots/*.png
+            shots/*.txt
+            shots/*.xml
+
+  # the emulator run (about 30 minutes) only when asked: [preview] in the commit message or the
+  # "preview" choice of a manual / bundle run
+  preview:
+    needs: build
+    if: ${{ inputs.preview == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navmaster
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          ref: ${{ inputs.app_ref || 'main' }}
+      - name: Numero della build
+        run: |
+          N=$(( ${{ github.run_number }} + 322 ))
+          echo "N=$N" >> $GITHUB_ENV
+          echo "NM_BUILD_NUMBER=$N" >> $GITHUB_ENV
+          echo "APP_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
+          echo "build $N, app $(git rev-parse --short HEAD)"
+      - uses: actions/download-artifact@v4
+        with: {name: apk, path: out}
+      - name: Pacchetto dati di prova
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p testdata
+          gh release download dati-test -D testdata || echo "pacchetto di prova non ancora pubblicato"
+          ls -la testdata
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Emulatore (screenshot)
+        continue-on-error: true
+        timeout-minutes: 30
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          target: google_apis
+          arch: x86_64
+          profile: pixel_c
+          disable-animations: true
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash tools/preview.sh out testdata shots
+      - name: Screenshot nella release
+        if: always()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-${{ env.N }}
+          files: |
+            shots/*.png
+            shots/*.txt
+            shots/*.mp4
