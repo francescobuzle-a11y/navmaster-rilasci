@@ -35,6 +35,8 @@ defaults:
     shell: bash
 
 env:
+  # gh works on this repository (the checkout is the private code, whose remote is navmaster)
+  GH_REPO: ${{ github.repository }}
   GEOFABRIK: https://download.geofabrik.de/europe
   TEST_BBOX: "12.30,43.85,12.72,44.12"
   ENGINE_REPO: francescobuzle-a11y/navmaster-engine

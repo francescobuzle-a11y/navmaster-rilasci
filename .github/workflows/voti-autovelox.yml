@@ -16,6 +16,10 @@ concurrency:
   group: voti-autovelox
   cancel-in-progress: false
 
+env:
+  # gh works on this repository (the checkout is the private code, whose remote is navmaster)
+  GH_REPO: ${{ github.repository }}
+
 jobs:
   collect:
     runs-on: ubuntu-latest

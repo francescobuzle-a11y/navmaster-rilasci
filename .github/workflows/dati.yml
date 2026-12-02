@@ -24,6 +24,8 @@ permissions:
   actions: write
 
 env:
+  # gh works on this repository (the checkout is the private code, whose remote is navmaster)
+  GH_REPO: ${{ github.repository }}
   PLANETILER: https://github.com/onthegomap/planetiler/releases/download/v0.10.2/planetiler.jar
   GO_PMTILES: https://github.com/protomaps/go-pmtiles/releases/download/v1.28.0/go-pmtiles_1.28.0_Linux_x86_64.tar.gz
   GEOFABRIK: https://download.geofabrik.de/europe

@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # gh works on this repository (the checkout is the private code, whose remote is navmaster)
+  GH_REPO: ${{ github.repository }}
+
 jobs:
   catalog:
     runs-on: ubuntu-latest

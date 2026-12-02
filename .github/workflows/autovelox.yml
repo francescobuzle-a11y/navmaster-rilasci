@@ -24,6 +24,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # gh works on this repository (the checkout is the private code, whose remote is navmaster)
+  GH_REPO: ${{ github.repository }}
   GEOFABRIK: https://download.geofabrik.de/europe
   DEFAULT_REGIONS: "italy,austria,slovakia,slovenia,switzerland,germany,france,spain"
 
