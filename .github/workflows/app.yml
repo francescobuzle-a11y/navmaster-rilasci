@@ -4,7 +4,7 @@ name: App Android
 
 # Runs in the public repository navmaster-rilasci: the code comes from the private repository
 # navmaster (read-only deploy key APP_DEPLOY_KEY), the APK is published here as app-N, where
-# N = run number + 322 (the private repository's builds stopped at 322), versionCode N + 100.
+# N = run number + 600 (above the local test builds, the highest 0.1.600 of 2026-12-02), versionCode N + 100.
 on:
   workflow_dispatch:
     inputs:
@@ -35,7 +35,7 @@ jobs:
           ref: ${{ inputs.app_ref || 'main' }}
       - name: Numero della build
         run: |
-          N=$(( ${{ github.run_number }} + 322 ))
+          N=$(( ${{ github.run_number }} + 600 ))
           echo "N=$N" >> $GITHUB_ENV
           echo "NM_BUILD_NUMBER=$N" >> $GITHUB_ENV
           echo "APP_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
@@ -164,7 +164,7 @@ jobs:
           ref: ${{ inputs.app_ref || 'main' }}
       - name: Numero della build
         run: |
-          N=$(( ${{ github.run_number }} + 322 ))
+          N=$(( ${{ github.run_number }} + 600 ))
           echo "N=$N" >> $GITHUB_ENV
           echo "NM_BUILD_NUMBER=$N" >> $GITHUB_ENV
           echo "APP_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV

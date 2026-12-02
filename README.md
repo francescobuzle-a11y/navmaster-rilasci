@@ -11,7 +11,7 @@ con una chiave di sola lettura (segreto `APP_DEPLOY_KEY`) e non lo pubblicano.
 | `catalogo.yml` | `dati-catalogo/catalog.json`, l'elenco dei Paesi scaricabili |
 | `autovelox.yml` | autovelox fissi e Tutor → release `autovelox` (ogni lunedì) |
 | `voti-autovelox.yml` | risposte degli autisti sugli autovelox → `voti-autovelox` (ogni 4 ore) |
-| `app.yml` | APK → release `app-N` (N = numero del run + 322) |
+| `app.yml` | APK → release `app-N` (N = numero del run + 600) |
 
 ## Licenze dei dati
 
