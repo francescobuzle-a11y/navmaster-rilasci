@@ -1,0 +1,119 @@
+# Runs in the public repository navmaster-rilasci; the code is checked out from the private repository navmaster (deploy key APP_DEPLOY_KEY).
+# The truck reports of the graphs alone (release segnalazioni-grafi, camion-<country>.tsv), without
+# rebuilding the graphs: for each country the engine imports the roads (no CH, no DEM) and lists the
+# barriers and bans that close the truck on main roads and truck lanes, with the truck's detour, the
+# longest first, to check in OpenStreetMap. grafo-nm.yml writes the same file with every graph; this
+# one is for when only the report changes (engine fix of the detour check, 2026-12-03).
+name: Segnalazioni camion
+
+on:
+  workflow_dispatch:
+    inputs:
+      regions:
+        description: "Paesi separati da virgola, o tutti"
+        default: "tutti"
+      engine_ref:
+        description: "Ramo o tag di navmaster-engine"
+        default: "main"
+      parallel:
+        description: "Paesi insieme"
+        default: "6"
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GH_REPO: ${{ github.repository }}
+  ENGINE_REPO: francescobuzle-a11y/navmaster-engine
+  # the same roads as grafo-nm.yml
+  VEHICLE_ROADS: motorway,motorway_link,trunk,trunk_link,primary,primary_link,secondary,secondary_link,tertiary,tertiary_link,unclassified,residential,living_street,service,road,track,busway
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      regions: ${{ steps.p.outputs.regions }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navmaster
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          ref: main
+      - id: p
+        run: |
+          python3 - <<'PY' >> $GITHUB_OUTPUT
+          import json
+          want = "${{ inputs.regions }}".strip() or "tutti"
+          ids = [c["id"] for c in json.load(open("data/countries.json"))]
+          sel = ids if want == "tutti" else [x.strip() for x in want.split(",") if x.strip() in ids]
+          print("regions=" + json.dumps(sel))
+          PY
+
+  report:
+    needs: plan
+    if: needs.plan.outputs.regions != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel || '6') }}
+      matrix:
+        region: ${{ fromJson(needs.plan.outputs.regions) }}
+    steps:
+      - name: Spazio sul disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/.ghcup /usr/share/swift || true
+          sudo mkdir -p /mnt/w && sudo chown $USER /mnt/w
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navmaster
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          ref: main
+      - name: Motore (navmaster-engine)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.ENGINE_REPO }}
+          ref: ${{ inputs.engine_ref || 'main' }}
+          path: engine
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - name: Compila il motore
+        working-directory: engine
+        run: |
+          # Maven Central and the Gradle plugin portal refuse now and then (429, 5xx): three tries, a minute apart
+          for i in 1 2 3; do ./gradlew :engine-cli:installDist -q && break; [ $i = 3 ] && exit 1; echo "compilazione fallita, nuovo tentativo fra 60 s"; sleep 60; done
+      - name: Estratto OSM (strade per veicoli, traghetti, divieti di svolta)
+        working-directory: /mnt/w
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool >/dev/null
+          bash $GITHUB_WORKSPACE/data/osm_extract.sh "${{ matrix.region }}" region.osm.pbf
+          osmium tags-filter region.osm.pbf w/highway=$VEHICLE_ROADS w/route=ferry,shuttle_train r/type=restriction \
+            -o roads.osm.pbf --overwrite
+          rm region.osm.pbf
+          ls -la
+      - name: Rapporto del camion (import senza CH)
+        working-directory: /mnt/w
+        run: |
+          MEM=$(( $(free -g | awk '/Mem:/{print $2}') - 3 ))
+          MMAP=""
+          case "${{ matrix.region }}" in germany|france|great-britain|poland|spain|turkey|ukraine|italy|sweden|norway|finland) MMAP="--mmap" ;; esac
+          ISO=$(python3 -c 'import json,sys; r=sys.argv[1]; print(next((c["iso"] for c in json.load(open(sys.argv[2])) if c["id"]==r), ""))' "${{ matrix.region }}" "$GITHUB_WORKSPACE/data/countries.json")
+          COUNTRY=""; [ -n "$ISO" ] && COUNTRY="--country=$ISO"
+          JAVA_OPTS="-Xmx${MEM}g -XX:+UseParallelGC" $GITHUB_WORKSPACE/engine/engine-cli/build/install/engine-cli/bin/engine-cli import roads.osm.pbf nm $MMAP $COUNTRY --no-ch \
+            --report=/mnt/w/segnalazioni/camion-${{ matrix.region }}.tsv 2>&1 | grep -E "camion|grafo:|Paese" || true
+          test -f segnalazioni/camion-${{ matrix.region }}.tsv
+      - name: Pubblica il rapporto
+        working-directory: /mnt/w
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          F=segnalazioni/camion-${{ matrix.region }}.tsv
+          R="${{ github.repository }}"
+          gh release view segnalazioni-grafi -R "$R" >/dev/null 2>&1 || gh release create segnalazioni-grafi -R "$R" --latest=false \
+            --title "Segnalazioni dei grafi" --notes "Per ogni Paese (camion-<paese>.tsv): le barriere e i divieti che chiudono il camion sulle strade principali e sulle corsie dei camion, con la sua deviazione, dalla più lunga. Da controllare in OpenStreetMap. Dati © OpenStreetMap contributors (ODbL)." || true
+          for t in 1 2 3; do gh release upload segnalazioni-grafi "$F" -R "$R" --clobber && break; sleep $((t * 20)); done
+          { echo "### Camion: punti chiusi su strade principali, ${{ matrix.region }} ($(($(wc -l < "$F") - 1)) righe)"; echo; echo '```'; head -26 "$F" | cut -f1-8; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
