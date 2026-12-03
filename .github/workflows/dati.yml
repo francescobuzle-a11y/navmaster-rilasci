@@ -144,8 +144,9 @@ jobs:
             -o places.osm.pbf --overwrite
           osmium export places.osm.pbf -f geojsonseq --add-unique-id=type_id \
             --format-option print_record_separator=false -o places.geojsonseq --overwrite
-          # OpenStreetMap, then the places of Overture Maps (DuckDB; without network only OpenStreetMap)
-          timeout 2700 python3 tools/places/build_places.py places.geojsonseq out/luoghi.sqlite "${{ matrix.region }}" --overture --area=geofabrik-index.json || \
+          # OpenStreetMap, then the places of Overture Maps and of Foursquare OS Places that it does not
+          # have (DuckDB; without network only OpenStreetMap)
+          timeout 3600 python3 tools/places/build_places.py places.geojsonseq out/luoghi.sqlite "${{ matrix.region }}" --overture --foursquare --area=geofabrik-index.json || \
             python3 tools/places/build_places.py places.geojsonseq out/luoghi.sqlite "${{ matrix.region }}" --area=geofabrik-index.json
           rm -f places.osm.pbf places.geojsonseq
       - name: Strade (per gli indirizzi)
