@@ -80,12 +80,20 @@ jobs:
           ref: ${{ inputs.engine_ref || 'main' }}
           path: engine
       - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: "17"}
+        with:
+          distribution: temurin
+          java-version: "17"
+          # the Gradle libraries from the cache of an earlier run: fewer downloads from Maven Central, which
+          # answers 429 to 48 jobs at once (Belgium, Estonia, Great Britain, Liechtenstein on 2026-12-03)
+          cache: gradle
+          cache-dependency-path: |
+            engine/**/*.gradle*
+            engine/**/gradle-wrapper.properties
       - name: Compila il motore
         working-directory: engine
         run: |
-          # Maven Central and the Gradle plugin portal refuse now and then (429, 5xx): three tries, a minute apart
-          for i in 1 2 3; do ./gradlew :engine-cli:installDist -q && break; [ $i = 3 ] && exit 1; echo "compilazione fallita, nuovo tentativo fra 60 s"; sleep 60; done
+          # Maven Central and the Gradle plugin portal refuse now and then (429, 5xx): five tries, waiting longer each time
+          for i in 1 2 3 4 5; do ./gradlew :engine-cli:installDist -q && break; [ $i = 5 ] && exit 1; echo "compilazione fallita, nuovo tentativo fra $((i * 60)) s"; sleep $((i * 60)); done
       - name: Estratto OSM (strade per veicoli, traghetti, divieti di svolta)
         working-directory: /mnt/w
         run: |
