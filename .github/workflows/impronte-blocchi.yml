@@ -1,0 +1,25 @@
+name: impronte-blocchi
+# Impronte sha256 di ogni blocco da 32 MiB dei file di un pacchetto: per riparare sul tablet
+# solo i blocchi rovinati di un trasferimento via cavo, senza riscaricare tutto.
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: "release, es. dati-italy", required: true }
+      files: { description: "file separati da spazio", required: true }
+env:
+  GH_REPO: ${{ github.repository }}
+jobs:
+  impronte:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for f in ${{ inputs.files }}; do
+            gh release download "${{ inputs.tag }}" -p "$f" -O "$f"
+            n=$(( ($(stat -c %s "$f") + 33554431) / 33554432 ))
+            for i in $(seq 0 $((n-1))); do
+              echo "BLOCCO $f $i $(dd if="$f" bs=32M skip=$i count=1 iflag=fullblock 2>/dev/null | sha256sum | cut -c1-64)"
+            done
+            rm "$f"
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
