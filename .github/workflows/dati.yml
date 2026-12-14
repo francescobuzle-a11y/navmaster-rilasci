@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       # 20 jobs at once is the account limit: leave room for the app build and the unpacking
-      max-parallel: 15
+      max-parallel: 18
       matrix:
         region: ${{ fromJson(needs.plan.outputs.regions) }}
         part: [mappa, dati]
@@ -101,14 +101,20 @@ jobs:
           curl -fsSL -o planetiler.jar "$PLANETILER"
           HEAP=$([ "$PBF_MB" -gt 1500 ] && echo 12g || echo 5g)
           # without the layers the app does not draw (peaks, house numbers, airports), then only the
-          # classes the style shows (data/slim_tiles.py), then PMTiles for the tablet
+          # classes and attributes the style reads, the map up to zoom 13 and its zoom 14 detail
+          # (buildings with heights, street names, pins) in a file of its own (data/slim_tiles.py),
+          # then PMTiles for the tablet
           java -Xmx$HEAP -jar planetiler.jar --osm-path=region.osm.pbf --output=mappa.mbtiles \
             --download --force --languages=it,en,ro,de,fr --maxzoom=14 --nodemap-type=sparsearray --storage=mmap \
             --exclude-layers=mountain_peak,housenumber,aeroway,aerodrome_label
-          python3 data/slim_tiles.py mappa.mbtiles
+          python3 data/slim_tiles.py mappa.mbtiles dettaglio.mbtiles
           curl -fsSL "$GO_PMTILES" | tar -xzf - pmtiles
           ./pmtiles convert mappa.mbtiles out/mappa.pmtiles
           rm -f mappa.mbtiles
+          ./pmtiles convert dettaglio.mbtiles out/dettaglio.pmtiles
+          rm -f dettaglio.mbtiles
+          ./pmtiles show out/mappa.pmtiles | grep -i zoom || true
+          ./pmtiles show out/dettaglio.pmtiles | grep -i zoom || true
           ls -la out
 
       # ------------------------------------------------------------------ everything else
@@ -146,7 +152,7 @@ jobs:
             --format-option print_record_separator=false -o places.geojsonseq --overwrite
           # OpenStreetMap, then the places of Overture Maps and of Foursquare OS Places that it does not
           # have (DuckDB; without network only OpenStreetMap)
-          timeout 3600 python3 tools/places/build_places.py places.geojsonseq out/luoghi.sqlite "${{ matrix.region }}" --overture --foursquare --area=geofabrik-index.json || \
+          timeout 5400 python3 tools/places/build_places.py places.geojsonseq out/luoghi.sqlite "${{ matrix.region }}" --overture --foursquare --area=geofabrik-index.json || \
             python3 tools/places/build_places.py places.geojsonseq out/luoghi.sqlite "${{ matrix.region }}" --area=geofabrik-index.json
           rm -f places.osm.pbf places.geojsonseq
       - name: Strade (per gli indirizzi)
