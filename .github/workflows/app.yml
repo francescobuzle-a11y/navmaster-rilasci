@@ -39,7 +39,8 @@ jobs:
           ref: ${{ inputs.app_ref || 'main' }}
       - name: Numero della build
         run: |
-          N=$(( ${{ github.run_number }} + 600 ))
+          # + 620: the local test builds of 2026-12-14 went up to 714 on the tablet
+          N=$(( ${{ github.run_number }} + 620 ))
           echo "N=$N" >> $GITHUB_ENV
           echo "NM_BUILD_NUMBER=$N" >> $GITHUB_ENV
           echo "APP_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
@@ -168,7 +169,8 @@ jobs:
           ref: ${{ inputs.app_ref || 'main' }}
       - name: Numero della build
         run: |
-          N=$(( ${{ github.run_number }} + 600 ))
+          # + 620: the local test builds of 2026-12-14 went up to 714 on the tablet
+          N=$(( ${{ github.run_number }} + 620 ))
           echo "N=$N" >> $GITHUB_ENV
           echo "NM_BUILD_NUMBER=$N" >> $GITHUB_ENV
           echo "APP_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
