@@ -173,6 +173,28 @@ jobs:
             $GITHUB_WORKSPACE/engine/engine-cli/build/install/engine-cli/bin/engine-cli route nm $P --height=4 --weight=40 2>&1 | tail -20
           fi
           $GITHUB_WORKSPACE/engine/engine-cli/build/install/engine-cli/bin/engine-cli info nm 2>&1 | tail -20
+      # the check of every roundabout (engine RoundaboutAudit, command `rotonde`): from every entry to every
+      # exit, a roundabout with its exit and never a turn (rings and mini-roundabouts); the cases to look at in
+      # OpenStreetMap (rings cut, roundabouts drawn without a tag) in rotonde-<country>.tsv of segnalazioni-grafi
+      - name: Controllo delle rotonde
+        working-directory: /mnt/w
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MEM=$(( $(free -g | awk '/Mem:/{print $2}') - 3 ))
+          F=segnalazioni/rotonde-${{ matrix.region }}.tsv
+          mkdir -p segnalazioni
+          if ! JAVA_OPTS="-Xmx${MEM}g" $GITHUB_WORKSPACE/engine/engine-cli/build/install/engine-cli/bin/engine-cli rotonde nm --report=$F > rotonde.txt 2>&1; then
+            tail -20 rotonde.txt; echo "::warning::${{ matrix.region }}: controllo delle rotonde non riuscito (motore senza il comando rotonde?)"; exit 0
+          fi
+          cat rotonde.txt
+          { echo "### Rotonde, ${{ matrix.region }}"; echo; echo '```'; cat rotonde.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          bad=$(grep -cE '^(anello|mini)-istruzione' "$F" 2>/dev/null || true)
+          if [ "${bad:-0}" -gt 0 ]; then echo "::warning::${{ matrix.region }}: $bad passaggi di rotonde non annunciati come rotonda con l'uscita giusta (rotonde-${{ matrix.region }}.tsv)"; fi
+          R="${{ github.repository }}"
+          gh release view segnalazioni-grafi -R "$R" >/dev/null 2>&1 || gh release create segnalazioni-grafi -R "$R" --latest=false \
+            --title "Segnalazioni dei grafi" --notes "Per ogni Paese: camion-<paese>.tsv (barriere e divieti che chiudono il camion) e rotonde-<paese>.tsv (rotonde da controllare). Dati © OpenStreetMap contributors (ODbL)." || true
+          for t in 1 2 3; do gh release upload segnalazioni-grafi "$F" -R "$R" --clobber && break; sleep $((t * 20)); done || true
       - name: Pacchetto (nm.tar.gz)
         working-directory: /mnt/w
         run: |
