@@ -1,0 +1,119 @@
+# Cifra i pacchetti dati-<paese> già pubblicati: accanto ai file in chiaro mette i pezzi cifrati
+# (<file>.nmenc, .nmenc.partNN) e manifest-cifrato.json. L'app (dalla versione con NmEnc) scarica
+# quelli e chiede la chiave di ogni file al server licenze, che la dà solo ai tablet attivi.
+# La chiave madre è il segreto DATA_MASTER_KEY (la stessa del server licenze: impronta 80a9bd18a6ae).
+# Il codice (data/cifra_pacchetto.py) viene dal repository privato navmaster (deploy key APP_DEPLOY_KEY).
+name: Cifra i pacchetti
+
+on:
+  workflow_dispatch:
+    inputs:
+      regions:
+        description: "Paesi separati da virgola (es. test,italy)"
+        required: true
+        default: "test"
+      app_ref:
+        description: "Ramo del codice dell'app con data/cifra_pacchetto.py"
+        default: "main"
+
+permissions:
+  contents: write
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      regions: ${{ steps.r.outputs.regions }}
+      key_id: ${{ steps.r.outputs.key_id }}
+    steps:
+      - id: r
+        run: |
+          python3 - "${{ inputs.regions }}" >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, re, sys
+          sel = [x.strip() for x in sys.argv[1].split(",") if re.fullmatch(r"[a-z0-9-]+", x.strip())]
+          print("regions=" + json.dumps(sel))
+          EOF
+          echo "key_id=$(date -u +%Y%m%dT%H%M%SZ)" >> "$GITHUB_OUTPUT"
+
+  encrypt:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        region: ${{ fromJson(needs.prepare.outputs.regions) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navmaster
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          ref: ${{ inputs.app_ref }}
+          sparse-checkout: data
+      - name: Spazio e strumenti
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h .
+          python3 -m pip install --quiet --break-system-packages cryptography 2>/dev/null || python3 -m pip install --quiet cryptography
+      - name: Chiave madre
+        env:
+          DATA_MASTER_KEY: ${{ secrets.DATA_MASTER_KEY }}
+        run: |
+          test -n "$DATA_MASTER_KEY" || { echo "segreto DATA_MASTER_KEY mancante"; exit 1; }
+          fp=$(printf '%s' "$DATA_MASTER_KEY" | sha256sum | cut -c1-12)
+          echo "impronta della chiave madre: $fp"
+          test "$fp" = "80a9bd18a6ae" || { echo "non è la chiave del server licenze"; exit 1; }
+      - name: Cifra un file alla volta e pubblica
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DATA_MASTER_KEY: ${{ secrets.DATA_MASTER_KEY }}
+          R: ${{ matrix.region }}
+          KEY_ID: ${{ needs.prepare.outputs.key_id }}
+        run: |
+          set -euo pipefail
+          TAG="dati-$R"
+          rm -rf work && mkdir -p work/in work/out
+          gh release download "$TAG" -p manifest.json -D work
+          python3 - work/manifest.json > work/files.txt <<'EOF'
+          import json, sys
+          for f in json.load(open(sys.argv[1]))["files"]:
+              print(f["file"])
+          EOF
+          echo '[]' > work/enc-files.json
+          while read -r F; do
+            echo "::group::$F"
+            python3 - work/manifest.json "$F" > work/one.json <<'EOF'
+          import json, sys
+          m = json.load(open(sys.argv[1]))
+          m["files"] = [f for f in m["files"] if f["file"] == sys.argv[2]]
+          print(json.dumps(m))
+          EOF
+            for p in $(python3 -c "import json;print(' '.join(p['name'] for p in json.load(open('work/one.json'))['files'][0]['parts']))"); do
+              gh release download "$TAG" -p "$p" -D work/in --clobber
+            done
+            python3 data/cifra_pacchetto.py "$R" work/one.json work/in work/out "$KEY_ID"
+            rm -rf work/in/*
+            for p in $(python3 -c "import json;print(' '.join(p['name'] for p in json.load(open('work/out/manifest-cifrato.json'))['files'][0]['parts']))"); do
+              for t in 1 2 3; do gh release upload "$TAG" "work/out/$p" --clobber && break; sleep $((t * 20)); done
+              rm -f "work/out/$p"
+            done
+            python3 - work/enc-files.json work/out/manifest-cifrato.json <<'EOF'
+          import json, sys
+          acc = json.load(open(sys.argv[1]))
+          acc += json.load(open(sys.argv[2]))["files"]
+          json.dump(acc, open(sys.argv[1], "w"))
+          EOF
+            echo "::endgroup::"
+          done < work/files.txt
+          # il manifest cifrato per ultimo: finché manca, l'app scarica il pacchetto in chiaro
+          python3 - work/manifest.json work/enc-files.json work/manifest-cifrato.json <<'EOF'
+          import json, sys
+          m = json.load(open(sys.argv[1]))
+          m["files"] = json.load(open(sys.argv[2]))
+          json.dump(m, open(sys.argv[3], "w"), indent=1)
+          EOF
+          gh release upload "$TAG" work/manifest-cifrato.json --clobber
+          cat work/manifest-cifrato.json | head -40
