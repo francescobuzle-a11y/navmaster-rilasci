@@ -1,23 +1,37 @@
-# Cifra i pacchetti dati-<paese> già pubblicati: accanto ai file in chiaro mette i pezzi cifrati
-# (<file>.nmenc, .nmenc.partNN) e manifest-cifrato.json. L'app (dalla versione con NmEnc) scarica
+# Cifra i pacchetti dati-<paese>: accanto ai file in chiaro mette i pezzi cifrati
+# (<file>.<id chiave>.nmenc, .nmenc.partNN) e manifest-cifrato.json. L'app (dalla 0.1.634) scarica
 # quelli e chiede la chiave di ogni file al server licenze, che la dà solo ai tablet attivi.
 # La chiave madre è il segreto DATA_MASTER_KEY (la stessa del server licenze: impronta 80a9bd18a6ae).
 # Il codice (data/cifra_pacchetto.py) viene dal repository privato navmaster (deploy key APP_DEPLOY_KEY).
+#
+# Parte da solo alla fine di ogni «Grafo motore NavMaster» e «Dati offline» e cifra solo ciò che è
+# cambiato: un file cifrato resta finché i pezzi in chiaro da cui viene (campo src) sono gli stessi.
+# Finché un pacchetto non è ricifrato i tablet ricevono la versione cifrata precedente, intera e
+# coerente. I pezzi cifrati sostituiti restano fino alla cifratura successiva (un tablet che li sta
+# scaricando finisce il suo download), poi vanno via.
 name: Cifra i pacchetti
 
 on:
   workflow_dispatch:
     inputs:
       regions:
-        description: "Paesi separati da virgola (es. test,italy)"
+        description: "Paesi separati da virgola (es. test,italy) oppure tutti"
         required: true
-        default: "test"
+        default: "tutti"
       app_ref:
         description: "Ramo del codice dell'app con data/cifra_pacchetto.py"
         default: "main"
+  workflow_run:
+    workflows: ["Grafo motore NavMaster", "Dati offline"]
+    types: [completed]
 
 permissions:
   contents: write
+
+# una cifratura alla volta (quella in attesa aspetta, non interrompe)
+concurrency:
+  group: cifra
+  cancel-in-progress: false
 
 env:
   GH_REPO: ${{ github.repository }}
@@ -30,20 +44,68 @@ jobs:
       key_id: ${{ steps.r.outputs.key_id }}
     steps:
       - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEL: ${{ inputs.regions || 'tutti' }}
         run: |
-          python3 - "${{ inputs.regions }}" >> "$GITHUB_OUTPUT" <<'EOF'
-          import json, re, sys
-          sel = [x.strip() for x in sys.argv[1].split(",") if re.fullmatch(r"[a-z0-9-]+", x.strip())]
-          print("regions=" + json.dumps(sel))
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, os, re, subprocess, sys
+
+          def gh(*a):
+              return subprocess.run(["gh", *a], capture_output=True, text=True)
+
+          def manifest(tag, name):
+              r = gh("release", "download", tag, "-p", name, "-O", "-")
+              return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+
+          sel = os.environ["SEL"].strip()
+          if sel == "tutti":
+              tags = gh("release", "list", "-L", "300", "--json", "tagName", "-q", ".[].tagName").stdout.split()
+              cand = sorted(t[5:] for t in tags if t.startswith("dati-") and t != "dati-catalogo")
+          else:
+              cand = [x.strip() for x in sel.split(",") if re.fullmatch(r"[a-z0-9-]+", x.strip())]
+          out = []
+          for region in cand:
+              tag = "dati-" + region
+              plain = manifest(tag, "manifest.json")
+              if plain is None:
+                  print(f"{region}: nessun manifest.json, saltato", file=sys.stderr)
+                  continue
+              if sel != "tutti":
+                  out.append(region)
+                  continue
+              enc = manifest(tag, "manifest-cifrato.json")
+              assets = set(gh("release", "view", tag, "--json", "assets", "-q", ".assets[].name").stdout.split())
+              why = None
+              if enc is None:
+                  why = "mai cifrato"
+              elif {k: v for k, v in plain.items() if k != "files"} != {k: v for k, v in enc.items() if k != "files"}:
+                  why = "manifest cambiato"
+              else:
+                  have = {f["file"]: f for f in enc["files"]}
+                  if set(have) != {f["file"] for f in plain["files"]}:
+                      why = "file aggiunti o tolti"
+                  for f in plain["files"]:
+                      e = have.get(f["file"])
+                      if e is None or e.get("src") != ",".join(p["sha256"] for p in f["parts"]) \
+                              or any(p["name"] not in assets for p in e["parts"]):
+                          why = why or f"{f['file']} cambiato"
+              if why:
+                  print(f"{region}: da cifrare ({why})", file=sys.stderr)
+                  out.append(region)
+          print(f"{len(out)} paesi da cifrare: {', '.join(out) or 'nessuno'}", file=sys.stderr)
+          print("regions=" + json.dumps(out))
           EOF
           echo "key_id=$(date -u +%Y%m%dT%H%M%SZ)" >> "$GITHUB_OUTPUT"
 
   encrypt:
     needs: prepare
+    if: needs.prepare.outputs.regions != '[]'
     runs-on: ubuntu-latest
+    timeout-minutes: 340
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 6
       matrix:
         region: ${{ fromJson(needs.prepare.outputs.regions) }}
     steps:
@@ -51,7 +113,7 @@ jobs:
         with:
           repository: francescobuzle-a11y/navmaster
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
-          ref: ${{ inputs.app_ref }}
+          ref: ${{ inputs.app_ref || 'main' }}
           sparse-checkout: data
       - name: Spazio e strumenti
         run: |
@@ -66,7 +128,7 @@ jobs:
           fp=$(printf '%s' "$DATA_MASTER_KEY" | sha256sum | cut -c1-12)
           echo "impronta della chiave madre: $fp"
           test "$fp" = "80a9bd18a6ae" || { echo "non è la chiave del server licenze"; exit 1; }
-      - name: Cifra un file alla volta e pubblica
+      - name: Cifra ciò che è cambiato, un file alla volta, e pubblica
         env:
           GH_TOKEN: ${{ github.token }}
           DATA_MASTER_KEY: ${{ secrets.DATA_MASTER_KEY }}
@@ -77,12 +139,25 @@ jobs:
           TAG="dati-$R"
           rm -rf work && mkdir -p work/in work/out
           gh release download "$TAG" -p manifest.json -D work
-          python3 - work/manifest.json > work/files.txt <<'EOF'
-          import json, sys
-          for f in json.load(open(sys.argv[1]))["files"]:
-              print(f["file"])
+          gh release download "$TAG" -p manifest-cifrato.json -O work/old.json 2>/dev/null || echo '{"files": []}' > work/old.json
+          gh release view "$TAG" --json assets -q '.assets[].name' > work/assets.txt
+          # i file cifrati ancora buoni (stessi pezzi in chiaro, pezzi cifrati presenti) restano
+          python3 - <<'EOF'
+          import json
+          plain = json.load(open("work/manifest.json"))
+          old = {f["file"]: f for f in json.load(open("work/old.json"))["files"]}
+          assets = set(open("work/assets.txt").read().split())
+          kept, todo = [], []
+          for f in plain["files"]:
+              e = old.get(f["file"])
+              if e and e.get("src") == ",".join(p["sha256"] for p in f["parts"]) and all(p["name"] in assets for p in e["parts"]):
+                  kept.append(e)
+              else:
+                  todo.append(f["file"])
+          json.dump(kept, open("work/enc-files.json", "w"))
+          open("work/files.txt", "w").write("".join(x + "\n" for x in todo))
+          print(f"già cifrati: {[e['file'] for e in kept]}; da cifrare: {todo}")
           EOF
-          echo '[]' > work/enc-files.json
           while read -r F; do
             echo "::group::$F"
             python3 - work/manifest.json "$F" > work/one.json <<'EOF'
@@ -92,12 +167,16 @@ jobs:
           print(json.dumps(m))
           EOF
             for p in $(python3 -c "import json;print(' '.join(p['name'] for p in json.load(open('work/one.json'))['files'][0]['parts']))"); do
-              gh release download "$TAG" -p "$p" -D work/in --clobber
+              ok=""
+              for t in 1 2 3; do gh release download "$TAG" -p "$p" -D work/in --clobber && { ok=1; break; }; sleep $((t * 20)); done
+              [ -n "$ok" ]
             done
             python3 data/cifra_pacchetto.py "$R" work/one.json work/in work/out "$KEY_ID"
             rm -rf work/in/*
             for p in $(python3 -c "import json;print(' '.join(p['name'] for p in json.load(open('work/out/manifest-cifrato.json'))['files'][0]['parts']))"); do
-              for t in 1 2 3; do gh release upload "$TAG" "work/out/$p" --clobber && break; sleep $((t * 20)); done
+              ok=""
+              for t in 1 2 3 4; do gh release upload "$TAG" "work/out/$p" --clobber && { ok=1; break; }; sleep $((t * 30)); done
+              [ -n "$ok" ]
               rm -f "work/out/$p"
             done
             python3 - work/enc-files.json work/out/manifest-cifrato.json <<'EOF'
@@ -108,12 +187,28 @@ jobs:
           EOF
             echo "::endgroup::"
           done < work/files.txt
-          # il manifest cifrato per ultimo: finché manca, l'app scarica il pacchetto in chiaro
-          python3 - work/manifest.json work/enc-files.json work/manifest-cifrato.json <<'EOF'
-          import json, sys
-          m = json.load(open(sys.argv[1]))
-          m["files"] = json.load(open(sys.argv[2]))
-          json.dump(m, open(sys.argv[3], "w"), indent=1)
+          # il manifest cifrato per ultimo (stesso ordine dei file in chiaro): finché manca, o resta il
+          # vecchio, l'app scarica il pacchetto precedente
+          python3 - <<'EOF'
+          import json
+          m = json.load(open("work/manifest.json"))
+          enc = {f["file"]: f for f in json.load(open("work/enc-files.json"))}
+          m["files"] = [enc[f["file"]] for f in m["files"]]
+          json.dump(m, open("work/manifest-cifrato.json", "w"), indent=1)
           EOF
-          gh release upload "$TAG" work/manifest-cifrato.json --clobber
-          cat work/manifest-cifrato.json | head -40
+          ok=""
+          for t in 1 2 3; do gh release upload "$TAG" work/manifest-cifrato.json --clobber && { ok=1; break; }; sleep $((t * 20)); done
+          [ -n "$ok" ]
+          # i pezzi cifrati che non usa né il nuovo manifest né quello di prima (quelli di prima restano
+          # fino alla prossima cifratura: un tablet può starli ancora scaricando)
+          python3 - > work/orphans.txt <<'EOF'
+          import json, re
+          used = set()
+          for m in ("work/manifest-cifrato.json", "work/old.json"):
+              used |= {p["name"] for f in json.load(open(m))["files"] for p in f["parts"]}
+          for a in open("work/assets.txt").read().split():
+              if re.search(r"\.nmenc(\.part\d+)?$", a) and a not in used:
+                  print(a)
+          EOF
+          while read -r a; do echo "tolgo $a"; gh release delete-asset "$TAG" "$a" --yes || true; done < work/orphans.txt
+          head -c 3000 work/manifest-cifrato.json

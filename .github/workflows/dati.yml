@@ -275,9 +275,10 @@ jobs:
           TAG="dati-${{ matrix.region }}"
           R="${{ github.repository }}"
           if gh release view "$TAG" -R "$R" >/dev/null 2>&1; then
-            # the release stays: the engine graph (grafo-nm.yml) is kept, the other old files go
+            # the release stays: the engine graph (grafo-nm.yml) and the encrypted package (cifra.yml,
+            # which runs after this workflow and encrypts again what changed) are kept, the other old files go
             for a in $(gh release view "$TAG" -R "$R" --json assets -q '.assets[].name'); do
-              case "$a" in nm.tar.gz*) continue ;; esac
+              case "$a" in nm.tar.gz*|*.nmenc|*.nmenc.part*|manifest-cifrato.json) continue ;; esac
               [ -f "pkg/$a" ] || gh release delete-asset "$TAG" "$a" -R "$R" --yes
             done
             gh release upload "$TAG" pkg/* -R "$R" --clobber
