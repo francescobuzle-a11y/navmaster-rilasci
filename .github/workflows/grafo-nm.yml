@@ -225,7 +225,7 @@ jobs:
           if ! gh release download "$TAG" -R "$R" -p manifest.json -D old; then
             echo "manifest.json missing: made again from the files of the release"
             mkdir -p old/files
-            for a in $(gh release view "$TAG" -R "$R" --json assets -q '.assets[].name' | grep -vE '^(manifest\.json|nm\.tar\.gz(\.part[0-9]+)?|gh(-camion|-auto)?\.tar\.gz(\.part[0-9]+)?)$' || true); do
+            for a in $(gh release view "$TAG" -R "$R" --json assets -q '.assets[].name' | grep -vE '^(manifest\.json|manifest-cifrato\.json|.*\.nmenc(\.part[0-9]+)?|nm\.tar\.gz(\.part[0-9]+)?|gh(-camion|-auto)?\.tar\.gz(\.part[0-9]+)?)$' || true); do
               gh release download "$TAG" -R "$R" -p "$a" -D old/files
             done
             REGION="${{ matrix.region }}" python3 - <<'PY'

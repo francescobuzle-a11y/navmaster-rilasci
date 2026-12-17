@@ -212,3 +212,52 @@ jobs:
           EOF
           while read -r a; do echo "tolgo $a"; gh release delete-asset "$TAG" "$a" --yes || true; done < work/orphans.txt
           head -c 3000 work/manifest-cifrato.json
+
+  # Fase 4 (dal 2026-12-18): i file in chiaro vanno via da ogni pacchetto il cui manifest-cifrato.json è
+  # completo e aggiornato (stessi pezzi di partenza, pezzi cifrati presenti). manifest.json resta: dice
+  # cosa c'è (catalogo, controllo di cifra.yml) e i Paesi vengono ripubblicati in chiaro da grafo-nm.yml
+  # e dati.yml, cifrati di nuovo qui e puliti ancora. Il pacchetto di prova «test» resta anche in chiaro:
+  # lo usa app.yml nell'emulatore, senza licenza. Le prove del motore (valichi.yml, valichi-paesi.yml)
+  # leggono i grafi cifrati con tools/grafo_cifrato.py.
+  pulisci:
+    needs: [prepare, encrypt]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'EOF'
+          import json, subprocess, sys
+
+          def gh(*a):
+              return subprocess.run(["gh", *a], capture_output=True, text=True)
+
+          def manifest(tag, name):
+              r = gh("release", "download", tag, "-p", name, "-O", "-")
+              return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+
+          tags = gh("release", "list", "-L", "300", "--json", "tagName", "-q", ".[].tagName").stdout.split()
+          tolti, tenuti = 0, []
+          for tag in sorted(t for t in tags if t.startswith("dati-") and t not in ("dati-catalogo", "dati-test")):
+              plain, enc = manifest(tag, "manifest.json"), manifest(tag, "manifest-cifrato.json")
+              if plain is None or enc is None:
+                  tenuti.append(f"{tag} (manifest cifrato assente)")
+                  continue
+              assets = set(gh("release", "view", tag, "--json", "assets", "-q", ".assets[].name").stdout.split())
+              have = {f["file"]: f for f in enc["files"]}
+              ok = {k: v for k, v in plain.items() if k != "files"} == {k: v for k, v in enc.items() if k != "files"} \
+                  and set(have) == {f["file"] for f in plain["files"]} \
+                  and all(have[f["file"]].get("src") == ",".join(p["sha256"] for p in f["parts"])
+                          and all(p["name"] in assets for p in have[f["file"]]["parts"]) for f in plain["files"])
+              if not ok:
+                  tenuti.append(f"{tag} (cifratura non aggiornata)")
+                  continue
+              for f in plain["files"]:
+                  for p in f["parts"]:
+                      if p["name"] in assets:
+                          r = gh("release", "delete-asset", tag, p["name"], "--yes")
+                          print(f"{tag}: tolto {p['name']}" if r.returncode == 0 else f"{tag}: {p['name']} NON tolto: {r.stderr.strip()}")
+                          tolti += r.returncode == 0
+          print(f"\n{tolti} file in chiaro tolti; restano in chiaro: {', '.join(tenuti) or 'nessuno'}")
+          EOF
