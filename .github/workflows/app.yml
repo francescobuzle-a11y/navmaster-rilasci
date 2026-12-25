@@ -4,7 +4,7 @@ name: App Android
 
 # Runs in the public repository navmaster-rilasci: the code comes from the private repository
 # navmaster (read-only deploy key APP_DEPLOY_KEY), the APK is published here as app-N, where
-# N = run number + 660 (above the local test builds, the highest 0.1.675 of 2026-12-24), versionCode N + 100.
+# N = run number + 675 (above the local test builds, the highest below 0.1.700 at 2026-12-26), versionCode N + 100.
 on:
   workflow_dispatch:
     inputs:
@@ -39,8 +39,8 @@ jobs:
           ref: ${{ inputs.app_ref || 'main' }}
       - name: Numero della build
         run: |
-          # + 660: the local test build of 2026-12-24 on the tablet is 0.1.675 (versionCode 775)
-          N=$(( ${{ github.run_number }} + 660 ))
+          # + 675: the local test builds up to 2026-12-26 are below 0.1.700 (versionCode 800)
+          N=$(( ${{ github.run_number }} + 675 ))
           echo "N=$N" >> $GITHUB_ENV
           echo "NM_BUILD_NUMBER=$N" >> $GITHUB_ENV
           echo "APP_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
@@ -169,8 +169,8 @@ jobs:
           ref: ${{ inputs.app_ref || 'main' }}
       - name: Numero della build
         run: |
-          # + 660: the local test build of 2026-12-24 on the tablet is 0.1.675 (versionCode 775)
-          N=$(( ${{ github.run_number }} + 660 ))
+          # + 675: the local test builds up to 2026-12-26 are below 0.1.700 (versionCode 800)
+          N=$(( ${{ github.run_number }} + 675 ))
           echo "N=$N" >> $GITHUB_ENV
           echo "NM_BUILD_NUMBER=$N" >> $GITHUB_ENV
           echo "APP_SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
