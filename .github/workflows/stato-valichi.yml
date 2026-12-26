@@ -1,0 +1,74 @@
+# Lo stato dei confini (chiusi, da evitare, solo auto o solo camion) letto dalle fonti ufficiali con
+# tools/confini/raccogli.py e pubblicato in stato-valichi.json sulla release "stato-valichi": i tablet lo
+# scaricano da soli (app: data/BorderFile.kt), il motore lo legge con BorderStatus.
+#
+# SPENTO: si avvia solo a mano e senza "pubblica" non scrive niente fuori dal lavoro (il file resta fra gli
+# artefatti). Per accenderlo: un primo giro a mano con "pubblica", poi togliere il commento a schedule.
+name: Stato dei confini
+
+on:
+  # schedule:
+  #   - cron: "23 * * * *"   # ogni ora
+  workflow_dispatch:
+    inputs:
+      pubblica:
+        description: "Pubblica il file per i tablet (spento: solo prova)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stato-valichi
+  cancel-in-progress: false
+
+jobs:
+  raccolta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PUBBLICA: ${{ github.event_name == 'schedule' || inputs.pubblica }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prove
+        run: python3 tools/confini/prove.py
+      - name: Quello già pubblicato
+        run: |
+          mkdir -p prima
+          # solo se la release non c'è si parte da zero: un errore di rete non deve far dimenticare le chiusure note
+          if esito=$(gh release view stato-valichi --json assets -q '.assets[].name' 2>&1); then
+            for f in stato-valichi.json proposta.json; do
+              if grep -qx "$f" <<< "$esito"; then gh release download stato-valichi -p "$f" -D prima; fi
+            done
+          elif [[ "$esito" != *"release not found"* ]]; then
+            echo "$esito"; exit 1
+          fi
+          cp prima/proposta.json proposta.json 2>/dev/null || echo '{}' > proposta.json
+      - name: Raccolta
+        id: r
+        run: |
+          python3 tools/confini/raccogli.py --fuori stato-valichi.json --prima prima/stato-valichi.json --proposta proposta.json > esito.txt 2>&1 || { cat esito.txt; exit 1; }
+          cat esito.txt
+          { echo '```'; cat esito.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stato-valichi
+          path: stato-valichi.json
+          retention-days: 7
+      - name: Pubblicazione
+        if: env.PUBBLICA == 'true'
+        run: |
+          gh release view stato-valichi >/dev/null 2>&1 || gh release create stato-valichi --latest=false --title "Stato dei confini" \
+            --notes "Confini e valichi chiusi o da evitare, letti dalle fonti ufficiali (guardie di frontiera di Polonia e Romania, Via Lietuva, Lettonia, avvisi di viaggio di gov.uk, Open Government Licence v3.0). Quello che non c'è è aperto."
+          if [ "${{ steps.r.outputs.pubblica }}" = true ]; then gh release upload stato-valichi stato-valichi.json --clobber; fi
+          # i cambi in massa aspettano qui la conferma della raccolta dopo
+          if ! cmp -s proposta.json prima/proposta.json; then gh release upload stato-valichi proposta.json --clobber; fi
+      - name: Avvisi nuovi
+        if: steps.r.outputs.nuovi_avvisi != '0'
+        run: |
+          grep '^AVVISO' esito.txt
+          echo "::error::C'è qualcosa da guardare nella raccolta dei confini"
+          exit 1

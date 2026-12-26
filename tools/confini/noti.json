@@ -1,0 +1,8 @@
+{
+  "transit": [
+    {"country": "belarus", "state": "avoid", "vehicles": "hgv", "checked": "2026-12-26",
+     "reason": "divieto per molti camion immatricolati nell'Unione europea",
+     "source": "https://trans.info/en/belarus-eu-truck-ban-435424"}
+  ],
+  "borders": []
+}
