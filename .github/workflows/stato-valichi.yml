@@ -2,17 +2,17 @@
 # tools/confini/raccogli.py e pubblicato in stato-valichi.json sulla release "stato-valichi": i tablet lo
 # scaricano da soli (app: data/BorderFile.kt), il motore lo legge con BorderStatus.
 #
-# SPENTO: si avvia solo a mano e senza "pubblica" non scrive niente fuori dal lavoro (il file resta fra gli
-# artefatti). Per accenderlo: un primo giro a mano con "pubblica", poi togliere il commento a schedule.
+# Gira ogni ora e pubblica solo se qualcosa è cambiato, o una volta al giorno per la data delle conferme.
+# A mano, senza "pubblica", è una prova: non scrive niente fuori dal lavoro (il file resta fra gli artefatti).
 name: Stato dei confini
 
 on:
-  # schedule:
-  #   - cron: "23 * * * *"   # ogni ora
+  schedule:
+    - cron: "23 * * * *"   # ogni ora
   workflow_dispatch:
     inputs:
       pubblica:
-        description: "Pubblica il file per i tablet (spento: solo prova)"
+        description: "Pubblica il file per i tablet (altrimenti è solo una prova)"
         type: boolean
         default: false
 
