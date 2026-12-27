@@ -13,8 +13,8 @@ on:
   workflow_dispatch:
     inputs:
       region:
-        description: "Paesi separati da virgola (gli id di data/countries.json)"
-        default: "italy,austria,slovakia,slovenia,switzerland,germany,france,spain"
+        description: "tutti, o Paesi separati da virgola (gli id di data/countries.json)"
+        default: "tutti"
 
 permissions:
   contents: write
@@ -27,7 +27,8 @@ env:
   # gh works on this repository (the checkout is the private code, whose remote is navmaster)
   GH_REPO: ${{ github.repository }}
   GEOFABRIK: https://download.geofabrik.de/europe
-  DEFAULT_REGIONS: "italy,austria,slovakia,slovenia,switzerland,germany,france,spain"
+  # every country of the catalogue: the map of a country without its file shows no cameras (Romania, 2026-12-27)
+  DEFAULT_REGIONS: "tutti"
 
 jobs:
   plan:
@@ -48,8 +49,9 @@ jobs:
         run: |
           python3 - "${{ github.event.inputs.region || env.DEFAULT_REGIONS }}" >> "$GITHUB_OUTPUT" <<'PY'
           import json, sys
-          known = {c["id"] for c in json.load(open("data/countries.json"))}
-          sel = [x.strip() for x in sys.argv[1].lower().split(",") if x.strip() in known]
+          known = [c["id"] for c in json.load(open("data/countries.json"))]
+          asked = [x.strip() for x in sys.argv[1].lower().split(",") if x.strip()]
+          sel = known if "tutti" in asked else [x for x in asked if x in known]
           print("regions=" + json.dumps(sel))
           PY
           gh release view autovelox >/dev/null 2>&1 || gh release create autovelox --latest=false --title "Autovelox" \
@@ -58,7 +60,8 @@ jobs:
   build:
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Geofabrik is slow at times: France was cut off at 60 minutes three weeks in a row (December 2026)
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -77,14 +80,15 @@ jobs:
       - name: Estratto e autovelox
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool >/dev/null
-          curl -fsSL -o region.osm.pbf "$GEOFABRIK/${{ matrix.region }}-latest.osm.pbf"
+          # Geofabrik, else geo2day.com, openstreetmap.fr, Europe from the GWDG mirror
+          bash data/osm_extract.sh "${{ matrix.region }}" region.osm.pbf
           osmium tags-filter region.osm.pbf n/highway=speed_camera n/enforcement=maxspeed -o cams.osm.pbf --overwrite
           osmium export cams.osm.pbf -f geojsonseq --add-unique-id=type_id \
             --format-option print_record_separator=false -o cams.geojsonseq --overwrite
           mkdir -p out
           python3 data/build_limits.py cams.geojsonseq "out/autovelox-${{ matrix.region }}.sqlite" "${{ matrix.region }}" --cameras-only
           ls -la out
-          gh release upload autovelox "out/autovelox-${{ matrix.region }}.sqlite" --clobber
+          for t in 1 2 3; do gh release upload autovelox "out/autovelox-${{ matrix.region }}.sqlite" --clobber && break; [ $t = 3 ] && exit 1; sleep $((t * 20)); done
 
   index:
     needs: build
