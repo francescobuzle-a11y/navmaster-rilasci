@@ -47,6 +47,22 @@ AUSTRIA_CENTRALE = _griglia(BESSEL, MGI, 13 + 1 / 3, 1.0, 0.0, -5_000_000.0)
 GAUSS_BOAGA_OVEST = _griglia(INTL, MONTE_MARIO, 9.0, 0.9996, 1_500_000.0, 0.0)
 
 
+def _lambert(lat1, lat2, lat0, lon0, x0, y0, a=6378137.0, f=1 / 298.257222101):
+    """Lambert conforme con due paralleli su ETRS89, che per queste distanze è WGS84."""
+    e = math.sqrt(f * (2 - f)); R = math.radians
+    m = lambda p: math.cos(p) / math.sqrt(1 - (e * math.sin(p)) ** 2)
+    t = lambda p: math.tan(math.pi / 4 - p / 2) / ((1 - e * math.sin(p)) / (1 + e * math.sin(p))) ** (e / 2)
+    n = (math.log(m(R(lat1))) - math.log(m(R(lat2)))) / (math.log(t(R(lat1))) - math.log(t(R(lat2)))); F = m(R(lat1)) / (n * t(R(lat1)) ** n); r0 = a * F * t(R(lat0)) ** n
+    def inversa(x, y):
+        dx, dy = x - x0, r0 - (y - y0); T = (math.hypot(dx, dy) / (a * F)) ** (1 / n); p = math.pi / 2 - 2 * math.atan(T)
+        for _ in range(6): p = math.pi / 2 - 2 * math.atan(T * ((1 - e * math.sin(p)) / (1 + e * math.sin(p))) ** (e / 2))
+        return round(math.degrees(math.atan2(dx, dy) / n) + lon0, 6), round(math.degrees(p), 6)
+    return inversa
+
+
+LAMBERT_BELGA = _lambert(49 + 5 / 6, 51 + 1 / 6, 50.797815, 4.359215833333333, 649328.0, 665262.0)      # Lambert 2008
+
+
 def metri(a, b):
     """Fra due punti (lon, lat) vicini."""
     y = math.radians(b[1] - a[1]); x = math.radians(b[0] - a[0]) * math.cos(math.radians((a[1] + b[1]) / 2))

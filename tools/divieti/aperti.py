@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""I lettori dei Paesi con i dati aperti: Olanda, Belgio (Fiandre), Francia, Norvegia, Estonia, Lettonia, Lituania, Germania
+(Renania-Vestfalia), Spagna. Stesse righe e stesse regole di raccogli.py, più i cartelli:
+
+{punto: [lon, lat], rotta: gradi del verso di marcia a cui il cartello parla} al posto di «linee». Un cartello dice dove il
+divieto comincia, non dove finisce: fin dove arriva lo decide chi mappa, sulla rete delle strade.
+
+«non detto» sui tratti lunghi: queste fonti danno il limite ma quasi mai le eccezioni, e un tratto di strada abitato senza
+eccezione scritta è quasi sempre «eccetto residenti e consegne». I tratti corti (ponti, strettoie) restano divieti pieni.
+"""
+import csv, html, io, json, math, re, struct
+import geo
+from concurrent.futures import ThreadPoolExecutor
+from base import CAMION_T, Illeggibile, Vuota, piatto, riga
+
+LUNGO_M = 300             # oltre, un limite di peso senza eccezioni scritte lascia passare chi consegna
+MISURA = {"altezza": 4.2, "lunghezza": 18.8, "larghezza": 2.6}
+
+
+def lunga(linee): return sum(map(geo.lunga, linee))
+
+
+def limite(tipo, v):
+    """{tipo, t|m} se il limite tocca il camion di riferimento, None se è più alto o senza senso."""
+    if v is None or v <= 0: return None
+    if tipo in MISURA: return {"tipo": tipo, "m": v} if 1.5 <= v < MISURA[tipo] else None
+    if tipo == "asse": return {"tipo": tipo, "t": v} if .5 <= v < 11.5 else None
+    return {"tipo": tipo, "t": v} if 1 <= v < CAMION_T else None
+
+
+def eccezione(lim, linee, detto=None):
+    if detto or lim["tipo"] in MISURA or lim["tipo"] == "asse": return detto
+    return "non detto" if lim["tipo"] == "camion" or lunga(linee) > LUNGO_M else None
+
+
+def piatta(g):
+    """Le linee di una geometria GeoJSON, senza quote."""
+    if not g: return []
+    c = [g["coordinates"]] if g["type"] == "LineString" else g["coordinates"] if g["type"] == "MultiLineString" else []
+    return [[[round(p[0], 6), round(p[1], 6)] for p in l] for l in c if len(l) > 1]
+
+
+def cifra(s):
+    """Il primo numero di un testo scritto a mano: «3,5t», «+3.5», «10 t»."""
+    m = re.search(r"\d+(?:\s*[.,]\s*\d+)?", s or ""); return float(re.sub(r"\s", "", m[0]).replace(",", ".")) if m else None
+
+
+# ---------------------------------------------------------------- Olanda
+
+WKD = ("https://geo.rijkswaterstaat.nl/services/ogc/gdr/wkd_wegkenmerkendatabase/ows?service=WFS&version=2.0.0&request=GetFeature"
+       "&outputFormat=application/json&srsName=EPSG:4326&typeNames=wkd_wegkenmerkendatabase:")
+NDW = "https://data.ndw.nu/api/rest/static-road-data/traffic-signs/v5/current-state?rvvCode="
+
+
+def olanda(leggi):
+    """I tratti della banca dati delle strade di Rijkswaterstaat; le eccezioni e gli orari dai cartelli NDW sullo stesso tratto."""
+    detti = {}
+    def cartelli(codice):
+        try: d = json.loads(leggi(f"nl-cartelli-{codice}.json", NDW + codice))["features"]
+        except (Illeggibile, ValueError, KeyError): return           # senza cartelli restano i tratti, con l'eccezione «non detto»
+        for x in d:
+            p = x["properties"]; w = p.get("roadSectionId"); t = piatto(" ".join(s.get("text") or "" for s in p["supplementarySigns"])); c = p.get("conditions") or {}
+            if not w: continue
+            z = detti.setdefault((codice[:3], int(w)), {"ecc": False, "ore": set(), "n": 0}); z["n"] += 1
+            z["ecc"] |= bool(re.search(r"bestemm|laden|lossen|aanwonend|ontheffing", t)) or any(set(e.get("category") or ()) & {"loading", "localTraffic"} for e in c.get("exemptions") or [])
+            o = (c.get("restrictions") or {}).get("timeValidity")
+            z["ore"].add(o or "")
+    def detto(codice, w):
+        z = detti.get((codice, w)); return ("destinazione" if z["ecc"] else None, next(iter(z["ore"])) if len(z["ore"]) == 1 else None) if z else (None, None)
+    for c in ("C7", "C7B", "C17", "C21"): cartelli(c)
+    out, scarti = {}, {}
+    for strato, codice, tipo in (("lastbeperkingen", "C21", "massa"), ("aslastbeperkingen", "C20", "asse"), ("hoogtebeperkingen", "C19", "altezza"), ("lengtebeperkingen", "C17", "lunghezza")):
+        f = "nl-" + strato; rr, ss = [], []
+        for x in json.loads(leggi(f + ".json", WKD + strato))["features"]:
+            p = x["properties"]; v = cifra(p["bep_waarde"]); lim = limite(tipo, v); l = piatta(x["geometry"])
+            if v is None or not l: ss.append(str(p["wvk_id"])); continue
+            if not lim: continue
+            e, o = detto(codice, p["wvk_id"])
+            rr.append(riga(f, f"{p['wvk_id']}-{p['van']}-{p['tot']}", linee=l, eccetto=eccezione(lim, l, e), orari=o, dal=(p.get("v_vrksbrd") or "")[:10], **{k: v for k, v in lim.items()}))
+        out[f] = (rr, ss)
+    d = json.loads(leggi("nl-verkeerstypen.json", WKD + "verkeerstypen", "cql_filter=(auto_h='J' AND vrchtt_h='N') OR (auto_t='J' AND vrchtt_t='N')")); rr = []
+    for x in d["features"]:
+        p = x["properties"]; l = piatta(x["geometry"]); h, t = (p[f"auto_{k}"] == "J" and p[f"vrchtt_{k}"] == "N" for k in "ht")
+        libero = {k: p[f"auto_{k}"] == "J" and p[f"vrchtt_{k}"] == "J" for k in "ht"}
+        if not l: continue
+        e, o = detto("C7", p["wvk_id"]); e7, o7 = detto("C7B", p["wvk_id"])
+        rr.append(riga("nl-verkeerstypen", str(p["wvk_id"]), linee=l, verso=1 if h and libero["t"] else -1 if t and libero["h"] else 0, eccetto=e or e7 or "non detto", orari=o or o7, tipo="camion", t=3.5))
+    out["nl-verkeerstypen"] = (rr, []); return out
+
+
+# ---------------------------------------------------------------- Belgio: Fiandre
+
+AWV = "https://opendata.apps.mow.vlaanderen.be/opendata-geoserver/awv/wfs?service=WFS&version=2.0.0&request=GetFeature&outputFormat=csv&typeNames=awv:Verkeersborden.Vlaanderen_"
+FIANDRE = {"C21": "massa", "C23": "camion", "C25": "lunghezza", "C27": "larghezza", "C29": "altezza"}
+
+
+def fiandre(leggi):
+    """I cartelli della Regione fiamminga, con i pannelli aggiuntivi e il verso dello stesso sostegno."""
+    csv.field_size_limit(10 ** 8)
+    def tavola(nome, strato, *f): return list(csv.DictReader(io.StringIO(leggi(nome, AWV + strato, *f).decode("utf8", "replace"))))
+    segni = tavola("be-cartelli.csv", "Borden", "CQL_FILTER=bordcode IN ('" + "','".join(FIANDRE) + "')")
+    sotto = {}
+    for x in tavola("be-eccetto.csv", "Borden", "propertyName=id_aanzicht,parameters", "CQL_FILTER=parameters ILIKE '%uitgez%' OR parameters ILIKE '%plaatselijk%' OR parameters ILIKE '%laden%' OR parameters ILIKE '%doorgaand%'"):
+        sotto.setdefault(x["id_aanzicht"], []).append(piatto(x["parameters"]))
+    versi = {}; ids = sorted({x["id_aanzicht"] for x in segni if x["id_aanzicht"]})
+    for i in range(0, len(ids), 3000):
+        for x in tavola(f"be-versi-{i // 3000}.csv", "OpstellingenAanzichten", "propertyName=id_aanzicht,hoek,status", "CQL_FILTER=id_aanzicht IN (" + ",".join(ids[i:i + 3000]) + ")"): versi[x["id_aanzicht"]] = x
+    out, scarti = [], []
+    for x in segni:
+        a = versi.get(x["id_aanzicht"]) or {}; tipo = FIANDRE[x["bordcode"]]
+        try: lon, lat = geo.LAMBERT_BELGA(float(x["locatie_x"]), float(x["locatie_y"]))
+        except (ValueError, TypeError): scarti.append(f"{x['UUID']}: senza posto"); continue
+        if a.get("status") not in (None, "", "ACTUEEL"): continue
+        v = 3.5 if tipo == "camion" else cifra(x["parameters"])
+        if tipo in MISURA and v and v > 25: v /= 100 if v > 100 else 10       # «350» cm, «38» dm
+        lim = limite(tipo, v)
+        if v is None: scarti.append(f"{x['UUID']} {x['bordcode']}: {x['parameters'][:40]!r}")
+        if not lim: continue
+        s = " ".join(sotto.get(x["id_aanzicht"], ()))
+        e = "destinazione" if re.search(r"plaatselijk|laden|lossen|leveren|levering|bestemm|aangeland|bewoner|doorgaand", s) else None
+        try: r = round(math.degrees(float(a["hoek"]))) % 360
+        except (KeyError, ValueError): r = None
+        out.append(riga("fiandre", x["UUID"], punto=[round(lon, 6), round(lat, 6)], rotta=r, eccetto=e, testo=s[:80], **lim))
+    return {"fiandre": (out, scarti)}
+
+
+# ---------------------------------------------------------------- Francia
+
+DIALOG = "https://dialog.beta.gouv.fr/api/regulations/datex"
+IGN = ("https://data.geopf.fr/wfs/ows?service=WFS&version=2.0.0&request=GetFeature&typeNames=BDTOPO_V3:troncon_de_route&outputFormat=application/json"
+       "&srsName=EPSG:4326&propertyName=cleabs,geometrie,restriction_de_poids_total,sens_de_circulation&sortBy=cleabs&count=5000&startIndex=")
+GIORNI = dict(monday="Mo", tuesday="Tu", wednesday="We", thursday="Th", friday="Fr", saturday="Sa", sunday="Su")
+
+
+def francia(leggi):
+    out = {}
+    try: out["dialog"] = dialog(leggi("fr-dialog.xml", DIALOG).decode("utf8"))
+    except Illeggibile as e: out["dialog"] = e
+    try:
+        filtro = "CQL_FILTER=restriction_de_poids_total < 40"; rr = []
+        n = int(re.search(r'numberMatched="(\d+)"', leggi("fr-bdtopo-quanti.xml", IGN.split("&outputFormat")[0] + "&resultType=hits", filtro).decode())[1])
+        with ThreadPoolExecutor(4) as e:
+            for f in e.map(lambda i: json.loads(leggi(f"fr-bdtopo-{i}.json", IGN + str(i * 5000), filtro))["features"], range(math.ceil(n / 5000))):
+                for x in f:
+                    p = x["properties"]; l = piatta(x["geometry"]); lim = limite("massa", p["restriction_de_poids_total"])
+                    if l and lim: rr.append(riga("bdtopo", p["cleabs"], linee=l, eccetto="non detto", **lim))
+        out["bdtopo"] = (rr, [])
+    except (Illeggibile, ValueError, KeyError, TypeError) as e: out["bdtopo"] = Illeggibile(str(e)[:160])
+    return out
+
+
+def dialog(t):
+    """Le ordinanze pubblicate dai comuni su DiaLog. «≤ 3,5 t» vuol dire vietato SOPRA 3,5 (è il limite del cartello, non chi è escluso)."""
+    out, scarti = [], []
+    uno = lambda k, s: (re.search(rf"<(?:\w+:)?{k}>\s*([^<]*?)\s*</", s) or [None, None])[1]
+    for o in re.finditer(r'<trafficRegulationOrder id="([^"]+)".*?</trafficRegulationOrder>', t, re.S):
+        titolo = html.unescape(uno("value", o[0]) or "")
+        for n, r in enumerate(re.findall(r"<trafficRegulation>.*?</trafficRegulation>", o[0], re.S)):
+            if "<accessRestrictionType>noEntry<" not in r: continue
+            si, no = "", ""
+            for m in re.finditer(r"<negate>(true|false)</negate>(.*?)</conditions>", r, re.S):
+                if m[1] == "false": si += m[2]
+                else: no += m[2]
+            if not re.search(r"heavyGoodsVehicle|grossVehicleWeight|vehicleHeight|vehicleLength|vehicleWidth", si): continue
+            if "loadType" in si: continue                                                   # solo merci pericolose
+            linee = [l for g in re.findall(r"<dx:geoJsonGeometry>(.*?)</dx:geoJsonGeometry>", r, re.S) for l in piatta(json.loads(html.unescape(g)))]
+            if not linee: scarti.append(f"{o[1]}: senza linea"); continue
+            ecc = "destinazione" if re.search(r"cityLogistics", no) or re.search(r"desserte|livraison|riverain|local", piatto(html.unescape(no) + " " + titolo)) else None
+            ore, dal, fino = "", (uno("overallStartTime", r) or "")[:10], (uno("overallEndTime", r) or "")[:10]
+            per = re.findall(r"<com:validPeriod>.*?</com:validPeriod>", r, re.S)
+            if len(per) == 1:
+                g = [GIORNI[x] for x in re.findall(r"<com:applicableDay>(\w+)<", per[0]) if x in GIORNI]; h = [(uno(k, per[0]) or "")[:5] for k in ("startTimeOfPeriod", "endTimeOfPeriod")]
+                ore = ((",".join(g) if g and len(g) < 7 else "") + (" " + "-".join(h) if all(h) and h[0] != h[1] else "")).strip()
+            elif per: ore = "PH"; scarti.append(f"{o[1]}: più orari insieme"); continue
+            if "exceptionPeriod" in r: continue
+            for k, tipo in (("grossVehicleWeight", "massa"), ("vehicleHeight", "altezza"), ("vehicleLength", "lunghezza"), ("vehicleWidth", "larghezza"), ("", "camion")):
+                if tipo == "camion":
+                    if re.search(r"grossVehicleWeight|vehicleHeight|vehicleLength|vehicleWidth", si): continue
+                    lim = limite("camion", 3.5)
+                else: lim = limite(tipo, cifra(uno(k, si)))
+                if lim: out.append(riga("dialog", f"{o[1]}-{n}-{tipo}", linee=linee, eccetto=eccezione(lim, linee, ecc), orari=ore, dal=dal, fino=fino, solo_camion=tipo == "massa" and "heavyGoodsVehicle" in si, testo=titolo[:120], **lim))
+    return out, scarti
+
+
+# ---------------------------------------------------------------- Norvegia
+
+NVDB = "https://nvdbapiles.atlas.vegvesen.no/vegobjekter/api/v4/vegobjekter/"
+
+
+def wkt(s, gira=True):
+    """Le linee (o il punto) di un WKT; il registro norvegese scrive prima la latitudine."""
+    q = [[[float(x) for x in p.split()[:2]] for p in l.split(",")] for l in re.findall(r"\(([^()]+)\)", s or "")]
+    return [[[round(p[1], 6), round(p[0], 6)] if gira else [round(p[0], 6), round(p[1], 6)] for p in l] for l in q]
+
+
+def nvdb(leggi, tipo, filtro):
+    url = NVDB + f"{tipo}?antall=1000&inkluder=egenskaper,geometri&srid=4326&egenskap=" + filtro.replace(" ", "%20"); n = 0; visti = set()
+    while url and url not in visti:
+        visti.add(url); d = json.loads(leggi(f"no-{tipo}-{n}.json", url)); n += 1
+        for o in d["objekter"]: yield o["id"], {e["id"]: e.get("verdi") for e in o.get("egenskaper", [])}, wkt((o.get("geometri") or {}).get("wkt"))
+        url = (d["metadata"].get("neste") or {}).get("href") if d["metadata"].get("returnert") else None
+
+
+def norvegia(leggi):
+    out = {}
+    rr = []; classe = {"Bk8 - 32 tonn": (32, 8), "Bk6 - 28 tonn": (28, 6)}
+    for i, e, l in nvdb(leggi, 904, "egenskap(10901)=18188 OR egenskap(10901)=18189 OR egenskap(10901)=18190 OR egenskap(10913)=18254 OR egenskap(10913)=18255 OR egenskap(10913)=18256"):
+        t, asse = classe.get(e.get(10901), (None, None))
+        if e.get(10901) == "Spesiell begrensning": t, asse = cifra(str(e.get(13252) or "")), cifra(str(e.get(13251) or ""))
+        m = cifra(str(e.get(13253) or "")) if e.get(10913) == "Spesiell begrensning" else cifra(str(e.get(10913) or ""))
+        l = [x for x in l if len(x) > 1]
+        for lim in (limite("massa", t), limite("asse", asse), limite("lunghezza", m)):
+            if l and lim: rr.append(riga("no-classe", f"{i}-{lim['tipo']}", linee=l, eccetto=eccezione(lim, l), testo=e.get(10919), **lim))
+    out["no-classe"] = (rr, []); rr = []
+    for i, e, l in nvdb(leggi, 856, "egenskap(9794)=19660 OR egenskap(9794)=19661"):
+        l = [x for x in l if len(x) > 1]; h = [e.get(k) for k in (12930, 12931)]
+        if l: rr.append(riga("no-ordinanze", str(i), linee=l, tipo="camion", t=3.5, eccetto="destinazione" if "unntak" in e[9794] else "non detto", orari=f"{h[0][:5]}-{h[1][:5]}" if all(h) else None, testo=e.get(10782)))
+    out["no-ordinanze"] = (rr, []); rr = []
+    for i, e, l in nvdb(leggi, 913, "egenskap(12563)=21643"):
+        if l: rr.append(riga("no-transito", str(i), punto=l[0][0], tipo="camion", t=3.5, eccetto="destinazione", testo=e.get(11217)))
+    out["no-transito"] = (rr, []); rr, ss = [], []
+    for i, e, l in nvdb(leggi, 96, "egenskap(5530)=7654 OR egenskap(5530)=7660 OR egenskap(5530)=7661 OR egenskap(5530)=7662 OR egenskap(5530)=7663"):
+        c = (e.get(5530) or "")[:5]; tipo = {"306.5": "camion", "314 -": "altezza", "316 -": "lunghezza"}.get(c, "massa"); v = 3.5 if tipo == "camion" else cifra(str(e.get(1910) or ""))
+        if v is None or not l: ss.append(f"{i} {c} {e.get(1910)!r}"); continue
+        lim = limite(tipo, v)
+        if lim: rr.append(riga("no-cartelli", str(i), punto=l[0][0], eccetto=None, solo_camion=c == "318.2", testo=str(e.get(1910) or "")[:60], **lim))
+    out["no-cartelli"] = (rr, ss); return out
+
+
+# ---------------------------------------------------------------- Estonia, Lettonia, Lituania
+
+TARK = "https://tarktee.transpordiamet.ee/tarktee/rest/services/"
+VALE = "/query?where=date_to+IS+NULL+OR+date_to+%3E+CURRENT_TIMESTAMP&outFields=*&outSR=4326&f=json"
+
+
+def giorno(ms): return None if ms is None else __import__("datetime").datetime.fromtimestamp(ms / 1000, __import__("datetime").timezone.utc).date().isoformat()
+
+
+def estonia(leggi):
+    out = {}
+    for f, strato, campo, tipi in (("ee-massa", "restrictions_mass/MapServer/1", "type", {"GROSS_VEHICLE_WEIGHT_LIMIT": "massa", "WEIGHT_LIMIT": "massa", "SEMI_TRAILER_WEIGHT_LIMIT": "massa", "AXLE_LOAD_LIMIT": "asse"}),
+                                   ("ee-misure", "restrictions_size/MapServer/0", "restriction_type", {"HEIGHT_LIMIT": "altezza", "WIDTH_LIMIT": "larghezza", "LENGTH_LIMIT": "lunghezza"})):
+        d = json.loads(leggi(f + ".json", TARK + strato + VALE))
+        if d.get("exceededTransferLimit"): raise Illeggibile(f"{f}: elenco tagliato")
+        rr, ss = [], []
+        for x in d["features"]:
+            a = x["attributes"]; tipo = tipi.get(a[campo]); l = [[[round(p[0], 6), round(p[1], 6)] for p in q] for q in (x.get("geometry") or {}).get("paths", []) if len(q) > 1]
+            if tipo is None and "WEIGHT" in a[campo] or a[campo] == "AXLE_LOAD_LIMIT" and tipo is None: continue      # gli stessi di ee-massa
+            if not tipo or not l: ss.append(f"{a['objectid']} {a[campo]}"); continue
+            lim = limite(tipo, a["restriction_limit"]); s = piatto(a.get("extra_info") or "")
+            if lim: rr.append(riga(f, str(a["objectid"]), linee=l, strada=str(a["road_nr"]), eccetto=eccezione(lim, l, "destinazione" if re.search(r"elanik|kohalik|teeninda|sihtkoh", s) else "autorizzati" if re.search(r"\bluba|loal|loata|kooskolast", s) else None),
+                                   dal=giorno(a["date_from"]), fino=giorno(a["date_to"]), solo_camion=a[campo].startswith("SEMI"), testo=(a["road_name"] or "") + (": " + a["extra_info"][:100].replace("\n", " ") if a.get("extra_info") else ""), **lim))
+        out[f] = (rr, ss)
+    return out
+
+
+LVC = "https://map.transportdata.gov.lv/gis/pg_tileserv/public.mvt_kafkamessages_plannedevent/"
+
+
+def tessera(b, z, x, y):
+    """Gli oggetti di una tessera vettoriale: [(tipo di geometria, attributi, linee in gradi)]."""
+    def var(b, i):
+        r = s = 0
+        while True:
+            c = b[i]; i += 1; r |= (c & 127) << s; s += 7
+            if c < 128: return r, i
+    def campi(b):
+        i = 0
+        while i < len(b):
+            k, i = var(b, i); w = k & 7
+            if w == 0: v, i = var(b, i)
+            elif w == 2: n, i = var(b, i); v = b[i:i + n]; i += n
+            else: n = 4 if w == 5 else 8; v = b[i:i + n]; i += n
+            yield k >> 3, v
+    def tutti(b):
+        i, r = 0, []
+        while i < len(b): v, i = var(b, i); r.append(v)
+        return r
+    def valore(b):
+        for k, v in campi(b): return v.decode() if k == 1 else struct.unpack("<f", v)[0] if k == 2 else struct.unpack("<d", v)[0] if k == 3 else (v >> 1) ^ -(v & 1) if k == 6 else v
+    out = []
+    for f, strato in campi(b):
+        if f != 3: continue
+        chiavi, valori, oggetti, largo = [], [], [], 4096
+        for k, v in campi(strato):
+            if k == 2: oggetti.append(v)
+            elif k == 3: chiavi.append(v.decode())
+            elif k == 4: valori.append(valore(v))
+            elif k == 5: largo = v
+        def gradi(px, py):
+            n = 2 ** z; return [round((x + px / largo) / n * 360 - 180, 6), round(math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y + py / largo) / n)))), 6)]
+        for o in oggetti:
+            e, tipo, g = [], 0, []
+            for k, v in campi(o):
+                if k == 2: e = tutti(v)
+                elif k == 3: tipo = v
+                elif k == 4: g = tutti(v)
+            linee, px, py, i = [], 0, 0, 0
+            while i < len(g):
+                c, n = g[i] & 7, g[i] >> 3; i += 1
+                if c == 7: continue
+                for _ in range(n):
+                    px += (g[i] >> 1) ^ -(g[i] & 1); py += (g[i + 1] >> 1) ^ -(g[i + 1] & 1); i += 2
+                    if c == 1: linee.append([])
+                    linee[-1].append(gradi(px, py))
+            out.append((tipo, {chiavi[a]: valori[b] for a, b in zip(e[::2], e[1::2])}, linee))
+    return out
+
+
+def lettonia(leggi):
+    """La mappa ufficiale delle limitazioni. Quelle «temporary» senza data di fine (disgelo) restano fuori: durano finché gela di nuovo."""
+    tutte = {}; pila = [(8, x, y) for x in range(142, 150) for y in range(77, 82)]
+    def una(k):
+        try: return k, tessera(leggi("lv-%d-%d-%d.pbf" % k, LVC + "%d/%d/%d.pbf" % k), *k)
+        except Vuota: return k, []
+    with ThreadPoolExecutor(4) as e:
+        while pila:
+            sotto = []
+            for (z, x, y), o in e.map(una, pila):
+                if z < 10 and o: sotto += [(z + 1, 2 * x + i, 2 * y + j) for i in (0, 1) for j in (0, 1)]; continue
+                for tipo, p, l in o: tutte.setdefault((p.get("id"), p.get("event_enum")), (p, {1: [], 2: []}))[1].setdefault(tipo, []).extend(l)
+            pila = sotto
+    if not tutte: raise Illeggibile("lettonia: nessuna limitazione")
+    out, scarti = [], []
+    for (i, ev), (p, l) in sorted(tutte.items(), key=str):
+        fino = (p.get("date_to") or "")[:10]
+        if p.get("status") != "ACTIVE" or p.get("restriction_type") == "virtual" or p.get("restriction_type") == "temporary" and not fino: continue
+        R = [limite("massa", cifra(p.get("mass_restrictions"))), limite("altezza", cifra(p.get("height_restrictions"))), limite("larghezza", cifra(p.get("width_restrictions")))]
+        if re.search(r"truck|lorr|heavy|freight", (p.get("restrictions") or "") + ev, re.I) or re.search(r"kravas", piatto(p.get("notes"))) and "aizlieg" in piatto(p.get("notes")): R.append({"tipo": "camion", "t": 3.5})
+        m = re.match(r"\s*([APV]\d+)\s*\((\d[\d.]*)km(?:-(\d[\d.]*)km)?", p.get("linear_reference") or "")
+        linee = [q for q in l[2] if len(q) > 1 and lunga([q]) > 1]; e = "destinazione" if re.search(r"iznemot|apkalpo|piegad", piatto(p.get("notes"))) else None
+        for lim in R:
+            if not lim: continue
+            dove = {"linee": linee} if linee else {"punto": l[1][0][0]} if l[1] else None
+            if not dove: scarti.append(f"{i}: senza posto"); continue
+            out.append(riga("lettonia", f"{i}-{ev}-{lim['tipo']}", **dove, strada=m and m[1], eccetto=eccezione(lim, linee, e), dal=(p.get("date_from") or "")[:10], fino=fino, testo=" ".join(filter(None, (p.get("linear_reference"), p.get("geographic_name"), p.get("notes"))))[:120], **lim))
+    return {"lettonia": (out, scarti)}
+
+
+EISMO = "https://restrictions.eismoinfo.lt/"
+KTVIS = ("https://gis.ktvis.lt/arcgis/rest/services/PUB/PUB_KELIO_ELEMENTAI/MapServer/0/query?where=ketkodas+IN+({})&outFields=objectid,ketkodas,kelionr,vietakm,kelio_puse,kryptis,"
+         "info,verte,galiojimopabaiga&outSR=4326&f=json&resultOffset=")
+SEGNI_LT = {"304": "camion"}
+
+
+def lituania(leggi):
+    out = {}; rr = []
+    for x in json.loads(leggi("lt-limiti.json", EISMO)):
+        l = x["location"]; q = [float(v) for v in (l.get("polyline") or "").split()]; linea = [[lo, la] for la, lo in zip(q[::2], q[1::2])]
+        if len(linea) < 2: continue
+        tagli = {}
+        for r in x.get("restrictions") or []:
+            t = {"weightLimit": "massa", "axleWeightLimit": "asse", "heightLimit": "altezza", "widthLimit": "larghezza"}.get(r["restrictionType"])
+            if t and r.get("value") and r.get("transportType") in (None, "All"): tagli[t] = min(tagli.get(t, 99), r["value"])
+        for t, v in tagli.items():
+            lim = limite(t, v)
+            if lim: rr.append(riga("lt-limiti", f"{x['_id']}-{t}", linee=[linea], strada=(l.get("street") or "").split(" ")[0], verso=1 if l.get("direction") == "ONE_DIRECTION" else 0, eccetto=eccezione(lim, [linea]),
+                                   dal=(x.get("startTime") or "")[:10], fino=(x.get("endTime") or "")[:10], testo=(l.get("street") or "")[:90], **lim))
+    out["lt-limiti"] = (rr, []); rr, i, u = [], 0, KTVIS.format(",".join(f"'{k}'" for k in SEGNI_LT))
+    try:
+        while True:
+            d = json.loads(leggi(f"lt-cartelli-{i}.json", u + str(i)))
+            for x in d["features"]:
+                a = x["attributes"]
+                if a["galiojimopabaiga"] or not x.get("geometry"): continue
+                s = piatto(a.get("info")); rr.append(riga("lt-cartelli", str(a["objectid"]), punto=[round(x["geometry"]["x"], 6), round(x["geometry"]["y"], 6)], strada=a["kelionr"], tipo=SEGNI_LT[a["ketkodas"]], t=3.5,
+                                                          eccetto="destinazione" if re.search(r"aptarna|isskyrus|gyvento", s) else None, testo=a.get("info")))
+            i += len(d["features"])
+            if not d.get("exceededTransferLimit"): break
+        out["lt-cartelli"] = (rr, [])
+    except (Illeggibile, ValueError, KeyError) as e: out["lt-cartelli"] = Illeggibile(str(e)[:160])
+    return out
+
+
+# ---------------------------------------------------------------- Germania: Renania-Vestfalia
+
+SEVAS = "https://sevas.nrw.de/osm/sevas?SERVICE=WFS&REQUEST=GetFeature&VERSION=1.1.0&TYPENAME=restriktionen_segmente&OUTPUTFORMAT=csv"
+
+
+def renania(leggi):
+    """SEVAS, il catasto dei divieti per i mezzi pesanti che i comuni della Renania-Vestfalia danno ai navigatori."""
+    csv.field_size_limit(10 ** 8); out, scarti = [], []; tipi = {"253": "camion", "262": "massa", "263": "asse", "264": "larghezza", "265": "altezza", "266": "lunghezza"}
+    for x in csv.DictReader(io.StringIO(leggi("de-sevas.csv", SEVAS).decode("utf8"))):
+        tipo = tipi.get(x["typ"]); si = lambda *k: any(x["vz_" + j] == "true" for j in k)
+        if not tipo: continue
+        if si("1048_14", "1048_15", "1049_13", "1010_60"): continue        # vale solo per altri mezzi
+        l = wkt(x["WKT"], gira=False); v = cifra(x["wert"])
+        if tipo == "camion": v = cifra(x["vz_1053_33"]) or 3.5
+        if v is None or not l or len(l[0]) < 2: scarti.append(f"{x['segment_id']} {x['typ']} {x['wert']!r}"); continue
+        lim = limite(tipo, v)
+        if not lim: continue
+        ore = []
+        for a, b in (("zeit1_von", "zeit1_bis"), ("zeit2_von", "zeit2_bis")):
+            if x[a] and x[b]: ore.append(f"{x[a][:5]}-{x[b][:5]}")
+        g = x["tage_einzl"]; gg = ",".join(n for n, c in zip(("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"), g) if c == "1") if len(g) == 7 and g not in ("0000000", "1111111") else ""
+        ecc = "destinazione" if si("1020_30", "1020_12", "1026_35", "1024_14", "1026_36", "1026_37", "1026_38", "1053_36", "1053_37") else None
+        out.append(riga("sevas", f"{x['segment_id']}-{x['restrkn_id']}", linee=l, verso={"1": 1, "2": -1}.get(x["fahrtri"], 0), eccetto=eccezione(lim, l, ecc), orari=" ".join(filter(None, (gg, ",".join(ore)))), testo=x["name"], **lim))
+    return {"sevas": (out, scarti)}
+
+
+# ---------------------------------------------------------------- Spagna
+
+BOE = "https://www.boe.es/datosabiertos/api/legislacion-consolidada/id/{}/texto"
+# le tre risoluzioni annuali; ogni gennaio ne esce una nuova con un altro numero
+BOE_ATTI = {"dgt": "BOE-A-2026-1255", "navarra": "BOE-A-2026-2147", "catalogna": "BOE-A-2026-6095"}
+KMS = r"(\d+(?:[.,]\d+)?)"
+
+
+def spagna(leggi):
+    out = {}
+    for f, atto in BOE_ATTI.items():
+        try: out[f] = {"dgt": boe_tabelle, "navarra": boe_navarra, "catalogna": boe_catalogna}[f](leggi(f"es-{f}.xml", BOE.format(atto)).decode("utf8"))
+        except (Illeggibile, IndexError) as e: out[f] = Illeggibile(str(e)[:160])
+    return out
+
+
+def blocco(t, titolo): return re.search(rf'<bloque id="[^"]+"[^>]*titulo="{titolo}".*?</bloque>', t, re.S)[0]
+
+
+def celle(t): return [[re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", c))).strip() for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)] for r in re.findall(r"<tr.*?</tr>", t, re.S)]
+
+
+def boe_tabelle(t):
+    out, scarti = [], []
+    for c in celle(blocco(t, "ANEXO VII")):
+        s = re.sub(r"\W|\(.*", "", c[0]) if c else ""
+        if not re.fullmatch(r"[A-Z]{1,3}\d+[A-Z]?", s): continue
+        k = [x for x in (re.fullmatch(KMS, y) for y in c[1:]) if x]; lim = {"t": 7.5} if any("7.5" in y or "7,5" in y for y in c if "MMA" in y) else {"t": 26} if any("ejes" in y for y in c) else None
+        if len(k) < 2 or not lim: scarti.append(" | ".join(c)[:120]); continue
+        a, b = (float(x[1].replace(",", ".")) for x in k[:2]); out.append(riga("dgt", f"{s} {a}-{b}", strada=s, km=sorted((a, b)), solo_camion=True, eccetto="destinazione", testo=" | ".join(c)[:120], **lim))
+    if not out: raise Illeggibile("dgt: allegato VII vuoto")
+    return out, scarti
+
+
+def boe_navarra(t):
+    out, scarti = [], []
+    for c in celle(blocco(t, "ANEXO VIII")):
+        s = re.sub(r"\W", "", c[0]) if c else ""
+        if not re.fullmatch(r"NA?\d+[A-Z]?", s): continue
+        k = [float(x.replace(",", ".")) for y in c[1:] for x in re.findall(KMS, y)][:2]
+        if len(k) < 2: scarti.append(" | ".join(c)[:120]); continue
+        out.append(riga("navarra", f"{s} {k[0]}-{k[1]}", strada=s, km=sorted(k), verso=1 if k[1] > k[0] else -1, solo_camion=True, eccetto="destinazione", t=7.5, testo=" | ".join(c)[:120]))
+    m = re.search(rf"4 o más ejes.{{0,220}}?carretera N-121-C, entre los P\.K\. {KMS} y {KMS}", t, re.S)
+    if m: out.append(riga("navarra", "N121C", strada="N121C", km=[float(m[1].replace(",", ".")), float(m[2].replace(",", "."))], t=26, solo_camion=True, eccetto="destinazione"))
+    return out, scarti
+
+
+def boe_catalogna(t):
+    out, scarti = [], []; p = [re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", x))).strip() for x in re.findall(r"<p[^>]*>(.*?)</p>", t, re.S)]; lim = None
+    for s in p:
+        m = re.match(r"([89])\.1 ", s)
+        if m: lim = {"8": 26, "9": 7.5}[m[1]]
+        elif re.match(r"(?:\d+\.\d+|[A-Z]?\d+\.|10) ", s): lim = None
+        if not lim: continue
+        q = re.search(r"\b(AP|C|N|A|B|BV|GI|GIV|L|LV|T|TV)-(\d+[a-z]?|I{1,3})\b", s); k = [float(x.replace(" ", "").replace(",", ".")) for x in re.findall(r"PK (\d+(?: \d{3})?(?:,\d+)?)", s)]
+        if q and len(k) >= 2: out.append(riga("catalogna", f"{q[1]}{q[2]} {k[0]}-{k[1]}", strada=q[1] + q[2], km=sorted(k[:2]), t=lim, solo_camion=True, eccetto="destinazione", testo=s[:120]))
+        elif q and re.match(r"[–a-z]", s): scarti.append(s[:120])
+    return out, scarti
+
+
+PAESI = {"netherlands": olanda, "belgium": fiandre, "france": francia, "norway": norvegia, "estonia": estonia, "latvia": lettonia, "lithuania": lituania, "germany": renania, "spain": spagna}

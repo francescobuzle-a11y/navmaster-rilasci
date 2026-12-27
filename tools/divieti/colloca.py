@@ -17,7 +17,7 @@ import argparse, heapq, json, math, os, re, sys, unicodedata
 from datetime import date, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import geo
+import cartelli, geo
 
 STRADE = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "road", "service"}
 MINORI = {"service", "track", "living_street"}
@@ -35,7 +35,9 @@ def sigle(ref):
 def parenti(s):
     """Le altre sigle con cui la mappa può chiamare la stessa strada: le statali italiane passate alle Regioni e tornate."""
     m = re.fullmatch(r"SS(\d+.*)", s)
-    return ["SR" + m[1], "SP" + m[1]] if m else []
+    if m: return ["SR" + m[1], "SP" + m[1]]
+    m = re.fullmatch(r"N(I{1,3}|IV|V|VI)", s)                                    # le radiali spagnole: N-II, sulla mappa anche N-2
+    return ["N" + {"I": "1", "II": "2", "III": "3", "IV": "4", "V": "5", "VI": "6"}[m[1]]] if m else []
 
 
 def sigla(s):
@@ -312,13 +314,19 @@ def quale(tag, r):
 
 # ---------------------------------------------------------------- tutto insieme
 
+def a_km(r): return "linee" not in r and "punto" not in r
+
+
 def leggi(pbf, punti, divieti, ancore):
     """Le vie che servono: quelle con una sigla cercata, e quelle vicine a una linea ufficiale; e le pietre."""
     import osmium
-    con_km = {sigla(r["strada"]) for r in divieti if "linee" not in r}
+    con_km = {sigla(r["strada"]) for r in divieti if a_km(r)}
     cerca = con_km | {p for s in con_km for p in parenti(s)} | {sigla(a["incrocio"]) for a in ancore if "incrocio" in a and sigla(a["strada"]) in con_km}
     celle = set(); q = 0.002
     for r in divieti:
+        if "punto" in r:                                                        # la strada del cartello, fin dove può essere l'altro
+            x, y = math.floor(r["punto"][0] / q), math.floor(r["punto"][1] / q); g = math.ceil(cartelli.CERCA_M / 222); h = math.ceil(g / math.cos(math.radians(r["punto"][1])))
+            celle.update((x + i, y + j) for i in range(-h, h + 1) for j in range(-g, g + 1))
         for l in r.get("linee", ()):
             for a, b in zip(l, l[1:]):
                 n = max(1, int(geo.metri(a, b) / 100))
@@ -374,7 +382,7 @@ def righelli(vie, pietre, luoghi, divieti, ancore):
         for s in v.sigle: per.setdefault(s, []).append(v)
     for a in ancore: mie.setdefault(sigla(a["strada"]), []).append(a)
     out, note = {}, {}
-    for s in sorted({sigla(r["strada"]) for r in divieti if "linee" not in r}):
+    for s in sorted({sigla(r["strada"]) for r in divieti if a_km(r)}):
         if not any(x in per for x in [s, *parenti(s)]): note[s] = "strada non trovata in OSM"; continue
         # la stessa strada con un'altra sigla conta solo dove i punti noti ci cadono sopra: `tara` scarta le omonime lontane
         tutto = Righello(per[s]) if s in per else None; bene = []; punti = 0
@@ -474,12 +482,16 @@ def principale(pbf, punti, file, fuori, rapporto=None):
     for v in vie:
         for s in v.sigle: per.setdefault(s, []).append(v)
     for r in divieti:
-        if "linee" not in r:
+        if a_km(r):
             g = rig.get(sigla(r["strada"])); r["linee"] = linee_dai_km(r, g, [v for x in (sigla(r["strada"]), *parenti(sigla(r["strada"]))) for v in per.get(x, ())]) if g else []; r["_km"] = True
-    rete = Rete(vie); righe = [];
+    rete = Rete(vie); righe = []; cartelli.stende(divieti, rete)
     for r in divieti:
         if not r["linee"]: righe.append((r, "non collocato", 0, 0, "", "")); continue
-        cop, presi, tot = rete.copri(r); det, nomi = {}, {}; nuovo = 0.0; m_tot = 0.0
+        cop, presi, tot = rete.copri(r)
+        if r["tipo"] == "massa" and r["eccetto"] == "non detto" and not r["verso"] and "km" not in r:
+            m = [(geo.metri(v.punti[i], v.punti[i + 1]), v.tag.get("bridge") not in (None, "no")) for v, i, _ in cop]
+            if m and sum(a for a, b in m if b) > .5 * sum(a for a, b in m): r["eccetto"] = None; r["_ponte"] = True
+        det, nomi = {}, {}; nuovo = 0.0; m_tot = 0.0
         for v, i, senso in cop:
             verso = 0 if r["verso"] == 0 or v.senso else senso * r["verso"]
             if r["verso"] and v.senso and senso * r["verso"] != v.senso: continue
@@ -498,7 +510,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             for r, e, m, n, k, p in righe:
                 km = r.get("km", ["", ""]); q = [f"{x[1]:.5f},{x[0]:.5f}" for x in p] if p else ["", ""]
                 f.write("\t".join(str(x) for x in (e, r["id"], r.get("strada", ""), km[0], km[1], r.get("t", r.get("m", "")), r["tipo"], r["eccetto"] or "", r.get("orari", ""), round(m), round(n), k,
-                                                  r.get("_lontano", ""), r.get("_ponte", ""), *q, r.get("_vie", "").replace("\t", " "), (r.get("testo") or "").replace("\t", " "))) + "\n")
+                                                  r.get("_lontano", ""), r.get("_ponte", "") or r.get("_segno", ""), *q, r.get("_vie", "").replace("\t", " "), (r.get("testo") or "").replace("\t", " "))) + "\n")
     c = {}
     for r, e, m, n, k, p in righe:
         z = c.setdefault(e, [0, 0.0, 0.0]); z[0] += 1; z[1] += m / 1000; z[2] += n / 1000

@@ -4,7 +4,7 @@ e il giro completo su una mappa piccola. Uso: prove.py (serve pyosmium)."""
 import json, os, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import colloca, geo, raccogli
+import aperti, cartelli, colloca, geo, raccogli
 
 M = 1 / 111195.0        # un metro in gradi di latitudine
 
@@ -114,6 +114,45 @@ def prova_omonime():
     rig, note = colloca.righelli(vie, pietre, {}, div, anc)
     assert "SS45" not in rig, note
     l = colloca.linee_dai_km({"km": [82, 83]}, rig["SS48"], []); vicino(l[0][0][1], 46.0 + 2000 * M, 30 * M); vicino(l[0][-1][1], 46.0 + 3000 * M, 30 * M)
+
+
+def prova_cartelli():
+    # A——B——C, stessa via: al capo sud un cartello per chi va a nord, al capo nord uno per chi va a sud, in mezzo un incrocio
+    n = lambda base, da, a: [(base + i, (9.0, 46.0 + i * 50 * M)) for i in range(da, a + 1)]
+    vie = [via(1, n(0, 0, 8), name="Via Lunga"), via(2, n(0, 8, 16), name="Via Lunga"), via(3, [(8, (9.0, 46.0 + 400 * M)), (900, (9.005, 46.0 + 400 * M))], name="Traversa")]
+    seg = lambda m, r, **k: {"id": f"c{m}", "fonte": "x", "punto": [9.00005, 46.0 + m * M], "rotta": r, "tipo": "massa", "t": 7.5, "eccetto": None, "verso": 0, **k}
+    a, b, c, d = seg(30, 0), seg(770, 180), seg(60, 0, t=3.5), seg(100, 90)
+    cartelli.stende([a, b, c, d], colloca.Rete(vie))
+    assert a["_segno"] == b["_segno"] == "coppia" and a["verso"] == 0 and a["eccetto"] == "non detto", a
+    vicino(geo.lunga(a["linee"][0]), 740, 5); vicino(geo.lunga(b["linee"][0]), 740, 5)
+    # da solo: fino all'incrocio, e solo nel suo verso; chi guarda di traverso non è di questa strada
+    assert c["_segno"] == "solo" and c["verso"] == 1; vicino(geo.lunga(c["linee"][0]), 340, 5); assert d["linee"] == []
+    # un cartello subito prima dell'incrocio parla della strada dopo
+    e = seg(385, 0, t=5.5); cartelli.stende([e], colloca.Rete(vie)); assert geo.lunga(e["linee"][0]) > 100, e
+
+
+def prova_aperti():
+    assert aperti.cifra("+3.,5t") == 3.0 or aperti.cifra("3,5t") == 3.5; assert aperti.cifra("Onleesbaar") is None
+    assert aperti.limite("massa", 44) is None and aperti.limite("altezza", 4.5) is None and aperti.limite("asse", 8) == {"tipo": "asse", "t": 8}
+    assert aperti.wkt("LINESTRING Z (61.0 7.5 37.9,61.1 7.6 37.8)") == [[[7.5, 61.0], [7.6, 61.1]]]
+    x, y = geo.LAMBERT_BELGA(635568.731, 707545.458); vicino(x, 4.1625, .0002); vicino(y, 51.1777, .0002)
+    # DiaLog: «≤ 7,5 t» è il cartello, cioè vietato sopra; le consegne sono «cityLogistics» negato
+    g = '{&quot;type&quot;:&quot;LineString&quot;,&quot;coordinates&quot;:[[2.38,48.39],[2.39,48.39]]}'
+    t = ('<trafficRegulationOrder id="o1" version="1"><com:value>Rue X</com:value><trafficRegulation><accessRestrictionType>noEntry</accessRestrictionType>'
+         f'<conditions><dx:geoJsonGeometry>{g}</dx:geoJsonGeometry></conditions><conditions><negate>false</negate><com:vehicleType>heavyGoodsVehicle</com:vehicleType>'
+         '<com:grossVehicleWeight>7.5</com:grossVehicleWeight></conditions><conditions><negate>true</negate><com:vehicleUsage>cityLogistics</com:vehicleUsage></conditions>'
+         '</trafficRegulation></trafficRegulationOrder>')
+    (r,), _ = aperti.dialog(t); assert (r["t"], r["eccetto"], r["solo_camion"]) == (7.5, "destinazione", True), r
+    t = ('<bloque id="a" titulo="ANEXO VII"><tr><td>N-340</td><td>957</td><td>Salida 278</td><td>997</td><td>Salida</td><td>MMA &gt; 7.5 t</td></tr>'
+         '<tr><td>N-124(*)</td><td>45,99</td><td>x</td><td>39</td><td>y</td><td>4 o más ejes</td></tr></bloque>')
+    r, _ = aperti.boe_tabelle(t); assert [(x["strada"], x["km"], x["t"]) for x in r] == [("N340", [957.0, 997.0], 7.5), ("N124", [39.0, 45.99], 26)], r
+    r, _ = aperti.boe_catalogna("<p>8.1 Los vehículos de más de 26 toneladas</p><p>– N-340 del PK 1 058,4 en Alcanar hasta el PK 1 122,0 en X.</p><p>8.2 Están exentos</p><p>– N-2 del PK 1,0 hasta el PK 2,0</p>")
+    assert [(x["strada"], x["km"], x["t"]) for x in r] == [("N340", [1058.4, 1122.0], 26)], r
+    # una tessera con una linea: mosse a zigzag, da (0,0) a (4096,4096)
+    zz = lambda *k: bytes(b for x in k for b in ([x] if x < 128 else [x & 127 | 128, x >> 7] if x < 16384 else [x & 127 | 128, x >> 7 & 127 | 128, x >> 14]))
+    campo = lambda k, b: zz(k << 3 | 2, len(b)) + b
+    o = campo(2, zz(0, 0)) + zz(3 << 3, 2) + campo(4, zz(9, 0, 0, 10, 8192, 8192)); s = campo(1, b"x") + campo(2, o) + campo(3, b"id") + campo(4, zz(5 << 3, 7)) + zz(5 << 3, 4096)
+    (tipo, p, l), = aperti.tessera(campo(3, s), 1, 1, 0); assert tipo == 2 and p == {"id": 7} and l[0][0] == [0.0, 85.051129] and l[0][1] == [180.0, 0.0], l
 
 
 def prova_etichette():

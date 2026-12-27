@@ -18,9 +18,8 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import geo
+from base import AGENTE, CAMION_T, Illeggibile, Pagine, numero, piatto, pulito, riga
 
-AGENTE = "road-restriction-check/1.0"
-CAMION_T = 40.0          # il camion di riferimento del motore (HgvProfile.REF_TRUCK_T): i limiti più alti non servono
 MENO_DI = 0.6            # un elenco più corto di così rispetto a prima non si crede
 
 CESTRIN = "https://www.cestrin.ro/restrictii/"
@@ -30,49 +29,6 @@ ANAS = "https://www.stradeanas.it/anas_ordinanzeweb/searchordinanze"
 BOLZANO = ("https://geoservices1.civis.bz.it/geoserver/p_bz-TransportNetwork/ows?service=WFS&version=2.0.0&request=GetFeature"
            "&typeNames=p_bz-TransportNetwork:UseConditions-Limitations&outputFormat=application/json&srsName=EPSG:4326")
 PISA = "https://maps.provincia.pisa.it/metarepo2/api/datasets/limitiportata/download"
-
-
-class Illeggibile(Exception):
-    """La fonte non risponde, o non dice più le cose come le sappiamo leggere."""
-
-
-class Pagine:
-    """Le pagine dalla rete, o da una cartella (per le prove); con curl, che completa le catene dei certificati."""
-
-    def __init__(self, da=None, salva=None):
-        self.da, self.salva = da, salva
-
-    def __call__(self, nome, url, *form):
-        if self.da:
-            p = os.path.join(self.da, nome)
-            if not os.path.exists(p): raise Illeggibile(f"{nome}: non c'è")
-            return open(p, "rb").read()
-        c = ["curl", "-sSfL", "-m", "120", "--retry", "2", "-A", AGENTE, url]
-        for f in form: c += ["--data-urlencode", f]
-        r = subprocess.run(c, capture_output=True)
-        if r.returncode or not r.stdout: raise Illeggibile(f"{nome}: {r.stderr.decode(errors='replace').strip()[:160]}")
-        if self.salva: open(os.path.join(self.salva, nome), "wb").write(r.stdout)
-        return r.stdout
-
-
-def pulito(s):
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s))).strip()
-
-
-def piatto(s):
-    s = unicodedata.normalize("NFD", (s or "").lower())
-    return "".join(c for c in s if not unicodedata.combining(c))
-
-
-def numero(s):
-    s = (s or "").strip().replace(",", ".")
-    return float(s) if re.fullmatch(r"\d+(\.\d+)?", s) else None
-
-
-def riga(fonte, i, **k):
-    d = {"id": f"{fonte}:{i}", "fonte": fonte, "verso": 0, "tipo": "massa", "eccetto": None}
-    d.update({a: b for a, b in k.items() if b not in (None, "", [], False) or a == "verso"})
-    return d
 
 
 # ---------------------------------------------------------------- Romania
@@ -367,10 +323,14 @@ def italia(leggi):
     return esito
 
 
-PAESI = {"romania": romania, "hungary": ungheria, "austria": austria, "italy": italia}
+import aperti
+PAESI = {"romania": romania, "hungary": ungheria, "austria": austria, "italy": italia, **aperti.PAESI}
 
 
 # ---------------------------------------------------------------- insieme
+
+def ha_luogo(r): return bool(r.get("linee") or r.get("punto") or r.get("strada") and r.get("km"))
+
 
 def unisci(paese, nuovo, prima, ora):
     """Il file del Paese: per ogni fonte le righe nuove, o quelle di prima se non si è letta o se è troppo più corta."""
@@ -380,7 +340,7 @@ def unisci(paese, nuovo, prima, ora):
         v, n = vecchie.get(f, []), nuovo.get(f)
         letto = ora; righe = scarti = None
         if isinstance(n, tuple):                          # un divieto senza luogo non si può mettere da nessuna parte
-            n = [r for r in n[0] if r.get("linee") or r.get("strada") and r.get("km")], n[1] + [f"senza luogo: {r['id']}" for r in n[0] if not (r.get("linee") or r.get("strada") and r.get("km"))]
+            n = [r for r in n[0] if ha_luogo(r)], n[1] + [f"senza luogo: {r['id']}" for r in n[0] if not ha_luogo(r)]
         if n is None or isinstance(n, Exception): note.append(f"AVVISO {f}: non letta ({n}), restano le {len(v)} righe di prima")
         elif v and len(n[0]) < len(v) * MENO_DI: note.append(f"AVVISO {f}: {len(n[0])} righe contro {len(v)} di prima, restano quelle di prima")
         else: righe, scarti = n
