@@ -2,7 +2,7 @@
 # (<file>.<id chiave>.nmenc, .nmenc.partNN) e manifest-cifrato.json. L'app (dalla 0.1.634) scarica
 # quelli e chiede la chiave di ogni file al server licenze, che la dà solo ai tablet attivi.
 # La chiave madre è il segreto DATA_MASTER_KEY (la stessa del server licenze: impronta 80a9bd18a6ae).
-# Il codice (data/cifra_pacchetto.py) viene dal repository privato navmaster (deploy key APP_DEPLOY_KEY).
+# Il codice (data/cifra_pacchetto.py) viene dal repository privato navtud (deploy key APP_DEPLOY_KEY).
 #
 # Parte da solo alla fine di ogni «Grafo motore NavTud» e «Dati offline» e cifra solo ciò che è
 # cambiato: un file cifrato resta finché i pezzi in chiaro da cui viene (campo src) sono gli stessi.

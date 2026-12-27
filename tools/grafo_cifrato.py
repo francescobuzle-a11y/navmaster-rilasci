@@ -5,7 +5,7 @@ dalla chiave madre DATA_MASTER_KEY, la stessa del server licenze).
 
   DATA_MASTER_KEY=... python3 grafo_cifrato.py <paese> [<file>] [--dir <cartella>] > nm.tar.gz
 
-Legge manifest-cifrato.json della release dati-<paese> di navmaster-rilasci, scarica i pezzi cifrati
+Legge manifest-cifrato.json della release dati-<paese> di navtud-rilasci, scarica i pezzi cifrati
 in <cartella> (--dir, di base una cartella temporanea; con --keep restano) e scrive il file in chiaro
 su stdout, blocco per blocco (nessuna copia intera in chiaro sul disco: `| tar -xz -C <dir>`).
 Con --local <cartella> non scarica: usa i pezzi e manifest-cifrato.json già lì (prove del programma).

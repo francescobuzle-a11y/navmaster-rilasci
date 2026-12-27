@@ -2,14 +2,14 @@
 # nm.tar.gz): i viaggi tra Paesi e la diagnostica della scelta dei valichi. I grafi non stanno sul
 # computer di sviluppo: si scaricano qui. Dal 2026-12-18 i pacchetti sono pubblicati solo cifrati,
 # per questo la prova gira in questo repository (segreto DATA_MASTER_KEY, tools/grafo_cifrato.py)
-# e non più in navmaster-engine, da cui prende il codice (ramo engine_ref).
+# e non più in navtud-engine, da cui prende il codice (ramo engine_ref).
 name: Valichi su grafi veri
 
 on:
   workflow_dispatch:
     inputs:
       engine_ref:
-        description: "Ramo o tag di navmaster-engine"
+        description: "Ramo o tag di navtud-engine"
         default: "main"
       countries:
         description: "Paesi separati da virgola (es. italy,austria), o un gruppo della matrice delle varianti: gruppo-A … gruppo-F, gruppo-I (Paesi e viaggi)"
@@ -55,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {path: rilasci}
-      - name: Motore (navmaster-engine)
+      - name: Motore (navtud-engine)
         uses: actions/checkout@v4
         with:
           repository: ${{ env.ENGINE_REPO }}

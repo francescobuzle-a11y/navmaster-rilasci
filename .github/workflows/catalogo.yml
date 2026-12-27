@@ -1,4 +1,4 @@
-# Runs in the public repository navmaster-rilasci; the code is checked out from the private repository navmaster (deploy key APP_DEPLOY_KEY).
+# Runs in the public repository navtud-rilasci; the code is checked out from the private repository navtud (deploy key APP_DEPLOY_KEY).
 # catalog.json: the list of European countries the app can download (outline, size, date), read by
 # the tablet to know where the driver is and what to offer. Rebuilt after every data run.
 name: Catalogo Paesi
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  # gh works on this repository (the checkout is the private code, whose remote is navmaster)
+  # gh works on this repository (the checkout is the private code, whose remote is navtud)
   GH_REPO: ${{ github.repository }}
 
 jobs:

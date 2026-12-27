@@ -10,7 +10,7 @@ Regole, in ordine d'importanza:
 - Il primo file si pubblica solo se si sono lette tutte le fonti: prende il posto dello stato di partenza dell'app.
 - Più di TROPPI cambi in una volta (una fonte impazzita, o una guerra) aspettano la conferma della raccolta dopo.
 
-Il formato è in docs/stato-valichi.md di navmaster-engine. Solo libreria standard.
+Il formato è in docs/stato-valichi.md di navtud-engine. Solo libreria standard.
 Uso: raccogli.py --fuori stato-valichi.json [--prima vecchio.json] [--proposta proposta.json] [--pagine cartella] [--salva cartella]
 """
 import argparse, html, json, math, os, re, sys, unicodedata, urllib.request

@@ -1,4 +1,4 @@
-# Runs in the public repository navmaster-rilasci; the code is checked out from the private repository navmaster (deploy key APP_DEPLOY_KEY).
+# Runs in the public repository navtud-rilasci; the code is checked out from the private repository navtud (deploy key APP_DEPLOY_KEY).
 # The truck reports of the graphs alone (release segnalazioni-grafi, camion-<country>.tsv), without
 # rebuilding the graphs: for each country the engine imports the roads (no CH, no DEM) and lists the
 # barriers and bans that close the truck on main roads and truck lanes, with the truck's detour, the
@@ -13,7 +13,7 @@ on:
         description: "Paesi separati da virgola, o tutti"
         default: "tutti"
       engine_ref:
-        description: "Ramo o tag di navmaster-engine"
+        description: "Ramo o tag di navtud-engine"
         default: "main"
       parallel:
         description: "Paesi insieme"
@@ -73,7 +73,7 @@ jobs:
           repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
-      - name: Motore (navmaster-engine)
+      - name: Motore (navtud-engine)
         uses: actions/checkout@v4
         with:
           repository: ${{ env.ENGINE_REPO }}

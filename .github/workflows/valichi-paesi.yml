@@ -2,7 +2,7 @@
 # confinanti i viaggi a cavallo del confine contro il riferimento esaustivo, per ogni Paese i viaggi
 # interni (core contro ricerca piena, CH contro Dijkstra). Una coppia per lavoro, in parallelo.
 # Dal 2026-12-18 i pacchetti sono pubblicati solo cifrati, per questo la prova gira in questo
-# repository (segreto DATA_MASTER_KEY, tools/grafo_cifrato.py) e non più in navmaster-engine, da cui
+# repository (segreto DATA_MASTER_KEY, tools/grafo_cifrato.py) e non più in navtud-engine, da cui
 # prende il codice (ramo engine_ref).
 name: Valichi per Paese
 
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       engine_ref:
-        description: "Ramo o tag di navmaster-engine"
+        description: "Ramo o tag di navtud-engine"
         default: "main"
       trips:
         description: "Viaggi per confine"
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@v4
         if: steps.want.outputs.run == '1'
         with: {path: rilasci}
-      - name: Motore (navmaster-engine)
+      - name: Motore (navtud-engine)
         if: steps.want.outputs.run == '1'
         uses: actions/checkout@v4
         with:
