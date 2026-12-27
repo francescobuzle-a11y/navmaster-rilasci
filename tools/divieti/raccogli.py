@@ -319,6 +319,15 @@ def anas(leggi):
     return list({x["id"]: x for x in out}.values()), scarti
 
 
+def anas_ancore(leggi, strade):
+    """Dove cadono i km delle statali: gli avvisi della mappa del traffico ANAS hanno strada, km d'inizio e coordinate."""
+    d = json.loads(leggi("it-anas-avvisi.json", "https://www.stradeanas.it/it/anas_vai/getevents?single_data=EVENTI_ALL&par=x"))["eventi"]
+    out = {(x["sigla_strada"].replace(" ", ""), round(float(x["dal_km"]) / 1000, 3), round(float(x["longitudine"]), 5), round(float(x["latitudine"]), 5))
+           for x in d if x.get("latitudine") and x.get("dal_km") and re.sub(r"\W", "", x["sigla_strada"]).upper() in strade}
+    if not out: raise Illeggibile("avvisi ANAS senza coordinate")
+    return [{"strada": s, "km": k, "punto": [x, y]} for s, k, x, y in sorted(out)]
+
+
 def bolzano(leggi):
     f = json.loads(leggi("it-bolzano.json", BOLZANO))["features"]
     if len(f) < 500: raise Illeggibile(f"Bolzano: solo {len(f)} righe")
@@ -370,6 +379,8 @@ def unisci(paese, nuovo, prima, ora):
     for f in sorted(set(nuovo) | set(vecchie)):
         v, n = vecchie.get(f, []), nuovo.get(f)
         letto = ora; righe = scarti = None
+        if isinstance(n, tuple):                          # un divieto senza luogo non si può mettere da nessuna parte
+            n = [r for r in n[0] if r.get("linee") or r.get("strada") and r.get("km")], n[1] + [f"senza luogo: {r['id']}" for r in n[0] if not (r.get("linee") or r.get("strada") and r.get("km"))]
         if n is None or isinstance(n, Exception): note.append(f"AVVISO {f}: non letta ({n}), restano le {len(v)} righe di prima")
         elif v and len(n[0]) < len(v) * MENO_DI: note.append(f"AVVISO {f}: {len(n[0])} righe contro {len(v)} di prima, restano quelle di prima")
         else: righe, scarti = n
@@ -395,9 +406,12 @@ def main():
         try: nuovo = PAESI[p](leggi)
         except Illeggibile as e: nuovo = {f: e for f in ((prima or {}).get("fonti") or {p: 0})}
         d, note = unisci(p, nuovo, prima, ora)
-        if p == "romania":
-            try: d["ancore"] = romania_ancore(leggi)
-            except (Illeggibile, StopIteration) as e: note.append(f"AVVISO ancore dei km non lette: {e}"); d["ancore"] = (prima or {}).get("ancore", [])
+        ancore = {"romania": lambda: romania_ancore(leggi), "italy": lambda: anas_ancore(leggi, {r["strada"].upper() for r in d["divieti"] if r["fonte"] == "anas"})}.get(p)
+        if ancore:
+            try: d["ancore"] = ancore()
+            except (Illeggibile, StopIteration, ValueError, KeyError) as e: note.append(f"AVVISO ancore dei km non lette: {e}"); d["ancore"] = (prima or {}).get("ancore", [])
+            # i punti di prima restano: un km non si sposta, e così col tempo se ne sanno di più
+            if p == "italy": d["ancore"] = list({(x["strada"], x["km"]): x for x in (prima or {}).get("ancore", []) + d["ancore"]}.values())
         json.dump(d, open(os.path.join(a.fuori, f"divieti-{p}.json"), "w", encoding="utf8"), ensure_ascii=False, separators=(",", ":"))
         print(f"== {p}"); print("\n".join(note))
 

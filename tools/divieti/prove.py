@@ -74,12 +74,13 @@ def prova_romania():
 
 
 def prova_unisci():
-    prima = {"fonti": {"a": {"letto": "ieri"}}, "divieti": [{"id": f"a:{i}", "fonte": "a"} for i in range(10)]}
+    A = lambda i: {"id": f"a:{i}", "fonte": "a", "linee": [[[0, 0], [1, 1]]]}
+    prima = {"fonti": {"a": {"letto": "ieri"}}, "divieti": [A(i) for i in range(10)]}
     d, n = raccogli.unisci("p", {"a": raccogli.Illeggibile("giù")}, prima, "oggi")
     assert len(d["divieti"]) == 10 and d["fonti"]["a"]["letto"] == "ieri" and "AVVISO" in n[0], (d, n)
-    d, n = raccogli.unisci("p", {"a": ([{"id": "a:0", "fonte": "a"}], [])}, prima, "oggi")
+    d, n = raccogli.unisci("p", {"a": ([A(0)], [])}, prima, "oggi")
     assert len(d["divieti"]) == 10 and "AVVISO" in n[0]                               # dimezzato: non si crede
-    d, n = raccogli.unisci("p", {"a": ([{"id": f"a:{i}", "fonte": "a"} for i in range(1, 11)], [])}, prima, "oggi")
+    d, n = raccogli.unisci("p", {"a": ([A(i) for i in range(1, 11)] + [{"id": "a:99", "fonte": "a"}], [])}, prima, "oggi")
     assert {r["id"] for r in d["divieti"]} == {f"a:{i}" for i in range(1, 11)} and "1 nuovi, 1 tolti" in n[0], n
 
 
@@ -101,6 +102,18 @@ def prova_righello():
     # i soli due capi, che tornano nei due versi, non bastano a dire da che parte si comincia
     assert not g.tara([(0, 0, 400, .8), (0, 10, 400, .8), (g.lunga, 0, 400, .8), (g.lunga, 10, 400, .8)])
     assert g.tara([(0, 0, 400, 1.2), (0, 10, 400, .8), (g.lunga, 0, 400, .8), (g.lunga, 10, 400, 1.2)])
+
+
+def prova_omonime():
+    # la statale 45 e, lontano, una provinciale 45 con le sue pietre senza sigla: il divieto non deve finire lì
+    n = lambda lon, base: [(base + i, (lon, 46.0 + i * 100 * M)) for i in range(101)]
+    vie = [via(1, n(9.0, 0), ref="SS45"), via(2, n(13.0, 1000), ref="SP45"), via(3, n(11.0, 2000), ref="SR48")]
+    pietre = [((13.0, 46.0 + m * M), 10 + m / 1000, set()) for m in (1000, 5000, 9000)]
+    div = [{"strada": "SS45", "km": [12, 13]}, {"strada": "SS48", "km": [82, 83]}]
+    anc = [{"strada": "SS48", "km": 80 + m / 1000, "punto": [11.0, 46.0 + m * M]} for m in (1000, 6000, 9000)]
+    rig, note = colloca.righelli(vie, pietre, {}, div, anc)
+    assert "SS45" not in rig, note
+    l = colloca.linee_dai_km({"km": [82, 83]}, rig["SS48"], []); vicino(l[0][0][1], 46.0 + 2000 * M, 30 * M); vicino(l[0][-1][1], 46.0 + 3000 * M, 30 * M)
 
 
 def prova_etichette():
