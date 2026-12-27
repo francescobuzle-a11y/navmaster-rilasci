@@ -122,13 +122,13 @@ def prova_cartelli():
     vie = [via(1, n(0, 0, 8), name="Via Lunga"), via(2, n(0, 8, 16), name="Via Lunga"), via(3, [(8, (9.0, 46.0 + 400 * M)), (900, (9.005, 46.0 + 400 * M))], name="Traversa")]
     seg = lambda m, r, **k: {"id": f"c{m}", "fonte": "x", "punto": [9.00005, 46.0 + m * M], "rotta": r, "tipo": "massa", "t": 7.5, "eccetto": None, "verso": 0, **k}
     a, b, c, d = seg(30, 0), seg(770, 180), seg(60, 0, t=3.5), seg(100, 90)
-    cartelli.stende([a, b, c, d], colloca.Rete(vie))
+    cartelli.stende([a, b, c, d], colloca.Rete(vie), colloca.sigla)
     assert a["_segno"] == b["_segno"] == "coppia" and a["verso"] == 0 and a["eccetto"] == "non detto", a
     vicino(geo.lunga(a["linee"][0]), 740, 5); vicino(geo.lunga(b["linee"][0]), 740, 5)
     # da solo: fino all'incrocio, e solo nel suo verso; chi guarda di traverso non è di questa strada
     assert c["_segno"] == "solo" and c["verso"] == 1; vicino(geo.lunga(c["linee"][0]), 340, 5); assert d["linee"] == []
     # un cartello subito prima dell'incrocio parla della strada dopo
-    e = seg(385, 0, t=5.5); cartelli.stende([e], colloca.Rete(vie)); assert geo.lunga(e["linee"][0]) > 100, e
+    e = seg(385, 0, t=5.5); cartelli.stende([e], colloca.Rete(vie), colloca.sigla); assert geo.lunga(e["linee"][0]) > 100, e
 
 
 def prova_aperti():
@@ -148,6 +148,9 @@ def prova_aperti():
     r, _ = aperti.boe_tabelle(t); assert [(x["strada"], x["km"], x["t"]) for x in r] == [("N340", [957.0, 997.0], 7.5), ("N124", [39.0, 45.99], 26)], r
     r, _ = aperti.boe_catalogna("<p>8.1 Los vehículos de más de 26 toneladas</p><p>– N-340 del PK 1 058,4 en Alcanar hasta el PK 1 122,0 en X.</p><p>8.2 Están exentos</p><p>– N-2 del PK 1,0 hasta el PK 2,0</p>")
     assert [(x["strada"], x["km"], x["t"]) for x in r] == [("N340", [1058.4, 1122.0], 26)], r
+    x = lambda d, t, i: f"<item><identificador>BOE-A-{i}</identificador><departamento codigo='1'>{d}</departamento><titulo>{t}</titulo></item>"
+    t = x("Comunidad Foral de Navarra", "Resolución … durante el año 2027", "2027-9") + x("Ministerio del Interior", "Corrección de errores", "2027-8") + x("Ministerio del Interior", "medidas de tráfico durante el año 2027", "2027-7") + x("Ministerio del Interior", "medidas durante el año 2026", "2026-1")
+    assert aperti.boe_atti(t) == {"navarra": "BOE-A-2027-9", "dgt": "BOE-A-2027-7"}
     # una tessera con una linea: mosse a zigzag, da (0,0) a (4096,4096)
     zz = lambda *k: bytes(b for x in k for b in ([x] if x < 128 else [x & 127 | 128, x >> 7] if x < 16384 else [x & 127 | 128, x >> 7 & 127 | 128, x >> 14]))
     campo = lambda k, b: zz(k << 3 | 2, len(b)) + b
@@ -156,6 +159,10 @@ def prova_aperti():
 
 
 def prova_etichette():
+    c = {"tipo": "camion", "eccetto": "non detto", "verso": 0}
+    assert colloca.etichette({}, {**c, "t": 3.5}, 0) == {"hgv": "destination"}
+    assert colloca.etichette({}, {**c, "t": 25}, 0) == {"maxweightrating:hgv": "25", "maxweightrating:hgv:conditional": "none @ destination"}
+    assert colloca.etichette({"hgv": "no"}, {**c, "t": 25}, 0) == {}
     e = colloca.etichette; r = lambda **k: {"tipo": "massa", "t": 7.5, "eccetto": None, "verso": 0, **k}
     assert e({}, r(), 0) == {"maxweight": "7.5"}
     assert e({}, r(eccetto="destinazione"), 0) == {"maxweight": "7.5", "maxweight:conditional": "none @ destination"}

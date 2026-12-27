@@ -28,20 +28,21 @@ DURATA = 45             # giorni: quanto può restare in giro una mappa prima de
 PUNTO_M = 60.0          # più corto di così è un ponte, non un tratto
 
 
+RADIALI = {"NI": "N1", "NII": "N2", "NIII": "N3", "NIV": "N4", "NV": "N5", "NVI": "N6"}      # le radiali spagnole: N-II e N-2 sono la stessa
+
+
 def sigle(ref):
-    return {re.sub(r"[\s\-./]", "", r).upper() for r in re.split(r"[;,]", ref or "") if r.strip()}
+    return {sigla(r) for r in re.split(r"[;,]", ref or "") if r.strip()}
 
 
 def parenti(s):
     """Le altre sigle con cui la mappa può chiamare la stessa strada: le statali italiane passate alle Regioni e tornate."""
     m = re.fullmatch(r"SS(\d+.*)", s)
-    if m: return ["SR" + m[1], "SP" + m[1]]
-    m = re.fullmatch(r"N(I{1,3}|IV|V|VI)", s)                                    # le radiali spagnole: N-II, sulla mappa anche N-2
-    return ["N" + {"I": "1", "II": "2", "III": "3", "IV": "4", "V": "5", "VI": "6"}[m[1]]] if m else []
+    return ["SR" + m[1], "SP" + m[1]] if m else []
 
 
 def sigla(s):
-    return re.sub(r"[\s\-./]", "", s or "").upper()
+    s = re.sub(r"[\s\-./]", "", s or "").upper(); return RADIALI.get(s, s)
 
 
 class Via:
@@ -219,15 +220,21 @@ def angolo(a, b, c, d):
     return (u[0] * v[0] + u[1] * v[1]) / n if n else 0.0
 
 
+def troppo(r, v, d):
+    """Un limite che su quella strada non può stare, se la fonte non la chiama per numero: quasi sempre è della strada accanto o di quella sotto."""
+    if v.classe == "motorway" and (d > 8 or r["tipo"] == "camion" or r["tipo"] == "massa" and r["t"] <= 12): return True
+    return v.classe in ("motorway", "trunk", "primary", "secondary") and (r["tipo"] == "altezza" and r["m"] < 3 or r["tipo"] == "larghezza" and r["m"] < 2 or r["tipo"] == "massa" and r["t"] < 3 and d > 8)
+
+
 class Rete:
     def __init__(self, vie):
-        self.vie = vie; self.g = geo.Griglia(0.0015)
+        self.vie = vie; self.g = geo.Griglia(0.0015); self.ids = {v.id for v in vie}
         for v in vie:
             for i, (a, b) in enumerate(zip(v.punti, v.punti[1:])): self.g.metti(a, b, (v, i))
 
     def copri(self, r):
         """I tratti di strada sotto la linea del divieto: {via: {tratto: quota di linea nel verso della via}} e i metri della linea coperti."""
-        strada = sigla(r.get("strada")); nomi = {strada, *parenti(strada)} - {""}; tutti, presi = {}, 0.0; tot = 0.0
+        strada = sigla(r.get("strada")); nomi = {strada, *parenti(strada)} - {""}; osm = r.get("osm") if r.get("osm") in self.ids else None; tutti, presi = {}, 0.0; tot = 0.0
         for linea in r["linee"]:
             for a, b in zip(linea, linea[1:]):
                 l = geo.metri(a, b)
@@ -240,7 +247,8 @@ class Rete:
                         if v.classe not in STRADE: continue
                         co = angolo(a, b, c, e)
                         if abs(co) < .8: continue
-                        stessa = bool(nomi & v.sigle)
+                        stessa = bool(nomi & v.sigle) if not osm else v.id == osm
+                        if not stessa and troppo(r, v, d): continue
                         if d > (LARGO_STESSA if stessa else LARGO_LINEA): continue
                         vicini.append((not stessa, d + (12 if v.classe in MINORI else 0) + (8 if v.tag["highway"].endswith("_link") else 0), d, v, i, co))
                     if not vicini: continue
@@ -272,11 +280,11 @@ def etichette(tag, r, verso):
         return {} if "hgv:conditional" in tag else {"hgv:conditional": f"no @ ({r['orari']})"}
     if r["tipo"] == "asse":
         v = tonnellate(tag.get("maxaxleload")); return {} if v and v <= t else {"maxaxleload": f"{t:g}"}
-    if r["tipo"] == "camion" or t is None:
+    if t is None or r["tipo"] == "camion" and t <= 3.5:            # «vietato ai camion sopra 25 t» è un limite di peso dei soli camion
         if tag.get("hgv") in ("no", "destination", "delivery", "private"): return {}
         return {"hgv": "destination" if dest or verso else "no"}
     if tag.get("hgv") == "no" and "hgv:conditional" not in tag: return {}
-    if r.get("solo_camion") or verso:
+    if r.get("solo_camion") or r["tipo"] == "camion" or verso:
         base = "maxweightrating:hgv" + ({1: ":forward", -1: ":backward"}.get(verso, ""))
         for k in ("maxweightrating:hgv", "maxweightrating", "maxweight:hgv", "maxweight", base):
             v = tonnellate(tag.get(k))
@@ -325,7 +333,7 @@ def leggi(pbf, punti, divieti, ancore):
     celle = set(); q = 0.002
     for r in divieti:
         if "punto" in r:                                                        # la strada del cartello, fin dove può essere l'altro
-            x, y = math.floor(r["punto"][0] / q), math.floor(r["punto"][1] / q); g = math.ceil(cartelli.CERCA_M / 222); h = math.ceil(g / math.cos(math.radians(r["punto"][1])))
+            x, y = math.floor(r["punto"][0] / q), math.floor(r["punto"][1] / q); g = math.ceil(r.get("cerca", cartelli.CERCA_M) / 222); h = math.ceil(g / math.cos(math.radians(r["punto"][1])))
             celle.update((x + i, y + j) for i in range(-h, h + 1) for j in range(-g, g + 1))
         for l in r.get("linee", ()):
             for a, b in zip(l, l[1:]):
@@ -484,7 +492,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
     for r in divieti:
         if a_km(r):
             g = rig.get(sigla(r["strada"])); r["linee"] = linee_dai_km(r, g, [v for x in (sigla(r["strada"]), *parenti(sigla(r["strada"]))) for v in per.get(x, ())]) if g else []; r["_km"] = True
-    rete = Rete(vie); righe = []; cartelli.stende(divieti, rete)
+    rete = Rete(vie); righe = []; cartelli.stende(divieti, rete, sigla)
     for r in divieti:
         if not r["linee"]: righe.append((r, "non collocato", 0, 0, "", "")); continue
         cop, presi, tot = rete.copri(r)
@@ -510,7 +518,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             for r, e, m, n, k, p in righe:
                 km = r.get("km", ["", ""]); q = [f"{x[1]:.5f},{x[0]:.5f}" for x in p] if p else ["", ""]
                 f.write("\t".join(str(x) for x in (e, r["id"], r.get("strada", ""), km[0], km[1], r.get("t", r.get("m", "")), r["tipo"], r["eccetto"] or "", r.get("orari", ""), round(m), round(n), k,
-                                                  r.get("_lontano", ""), r.get("_ponte", "") or r.get("_segno", ""), *q, r.get("_vie", "").replace("\t", " "), (r.get("testo") or "").replace("\t", " "))) + "\n")
+                                                  r.get("_lontano", ""), r.get("_ponte", "") or r.get("_segno", ""), *q, r.get("_vie", "").replace("\t", " "), re.sub(r"\s+", " ", r.get("testo") or ""))) + "\n")
     c = {}
     for r, e, m, n, k, p in righe:
         z = c.setdefault(e, [0, 0.0, 0.0]); z[0] += 1; z[1] += m / 1000; z[2] += n / 1000

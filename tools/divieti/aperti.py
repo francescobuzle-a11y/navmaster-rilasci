@@ -10,6 +10,7 @@ eccezione scritta è quasi sempre «eccetto residenti e consegne». I tratti cor
 """
 import csv, html, io, json, math, re, struct
 import geo
+from cartelli import rotta
 from concurrent.futures import ThreadPoolExecutor
 from base import CAMION_T, Illeggibile, Vuota, piatto, riga
 
@@ -104,7 +105,7 @@ def fiandre(leggi):
         sotto.setdefault(x["id_aanzicht"], []).append(piatto(x["parameters"]))
     versi = {}; ids = sorted({x["id_aanzicht"] for x in segni if x["id_aanzicht"]})
     for i in range(0, len(ids), 3000):
-        for x in tavola(f"be-versi-{i // 3000}.csv", "OpstellingenAanzichten", "propertyName=id_aanzicht,hoek,status", "CQL_FILTER=id_aanzicht IN (" + ",".join(ids[i:i + 3000]) + ")"): versi[x["id_aanzicht"]] = x
+        for x in tavola(f"be-versi-{i // 3000}.csv", "OpstellingenAanzichten", "propertyName=id_aanzicht,hoek,status,type,ident8,ident8_aanzicht", "CQL_FILTER=id_aanzicht IN (" + ",".join(ids[i:i + 3000]) + ")"): versi[x["id_aanzicht"]] = x
     out, scarti = [], []
     for x in segni:
         a = versi.get(x["id_aanzicht"]) or {}; tipo = FIANDRE[x["bordcode"]]
@@ -118,9 +119,12 @@ def fiandre(leggi):
         if not lim: continue
         s = " ".join(sotto.get(x["id_aanzicht"], ()))
         e = "destinazione" if re.search(r"plaatselijk|laden|lossen|leveren|levering|bestemm|aangeland|bewoner|doorgaand", s) else None
-        try: r = round(math.degrees(float(a["hoek"]))) % 360
+        # l'angolo è in radianti e gira al contrario della bussola: controllato sui sensi unici di OSM (34 giusti, 2 contrari)
+        try: r = round(-math.degrees(float(a["hoek"]))) % 360
         except (KeyError, ValueError): r = None
-        out.append(riga("fiandre", x["UUID"], punto=[round(lon, 6), round(lat, 6)], rotta=r, eccetto=e, testo=s[:80], **lim))
+        # per chi sta su una strada regionale il registro dice quale (N0580001 = N58); gli altri cartelli non parlano mai di quella
+        via = re.fullmatch(r"([A-Z])0*(\d+?)(\d)\d{3}", (a.get("ident8_aanzicht") or a.get("ident8") or "") if a.get("type") != "VOOR_NIET_GEWESTWEG_GEBRUIKERS" else "")
+        out.append(riga("fiandre", x["UUID"], strada=via and via[1] + via[2] + ("" if via[3] == "0" else chr(96 + int(via[3]))), minore=a.get("type") == "VOOR_NIET_GEWESTWEG_GEBRUIKERS", punto=[round(lon, 6), round(lat, 6)], rotta=r, eccetto=e, testo=s[:80], **lim))
     return {"fiandre": (out, scarti)}
 
 
@@ -326,7 +330,7 @@ def lettonia(leggi):
         fino = (p.get("date_to") or "")[:10]
         if p.get("status") != "ACTIVE" or p.get("restriction_type") == "virtual" or p.get("restriction_type") == "temporary" and not fino: continue
         R = [limite("massa", cifra(p.get("mass_restrictions"))), limite("altezza", cifra(p.get("height_restrictions"))), limite("larghezza", cifra(p.get("width_restrictions")))]
-        if re.search(r"truck|lorr|heavy|freight", (p.get("restrictions") or "") + ev, re.I) or re.search(r"kravas", piatto(p.get("notes"))) and "aizlieg" in piatto(p.get("notes")): R.append({"tipo": "camion", "t": 3.5})
+        if re.search(r"truck|lorr|heavy|freight", (p.get("restrictions") or "") + ev, re.I) or re.search(r"kravas", piatto(p.get("notes"))) and "aizlieg" in piatto(p.get("notes")): R.append({"tipo": "camion", "t": float((re.search(r"\b(\d+)\s*t\b", p.get("notes") or "") or [0, 3.5])[1])})        # «306. ceļa zīme 10t»
         m = re.match(r"\s*([APV]\d+)\s*\((\d[\d.]*)km(?:-(\d[\d.]*)km)?", p.get("linear_reference") or "")
         linee = [q for q in l[2] if len(q) > 1 and lunga([q]) > 1]; e = "destinazione" if re.search(r"iznemot|apkalpo|piegad", piatto(p.get("notes"))) else None
         for lim in R:
@@ -338,9 +342,34 @@ def lettonia(leggi):
 
 
 EISMO = "https://restrictions.eismoinfo.lt/"
-KTVIS = ("https://gis.ktvis.lt/arcgis/rest/services/PUB/PUB_KELIO_ELEMENTAI/MapServer/0/query?where=ketkodas+IN+({})&outFields=objectid,ketkodas,kelionr,vietakm,kelio_puse,kryptis,"
-         "info,verte,galiojimopabaiga&outSR=4326&f=json&resultOffset=")
-SEGNI_LT = {"304": "camion"}
+KTVIS = "https://gis.ktvis.lt/arcgis/rest/services/PUB/PUB_KELIO_ELEMENTAI/MapServer/{}/query?where={}&outFields={}&outSR=4326&f=json&orderByFields=objectid&resultOffset="
+DESTRA, SINISTRA, SOPRA = "Dešinėje", "Kairėje", "virš"
+
+
+def ktvis(leggi, nome, strato, dove, campi):
+    i, u = 0, KTVIS.format(strato, dove, campi)
+    while True:
+        d = json.loads(leggi(f"{nome}-{i}.json", u + str(i))); yield from (x for x in d["features"] if x.get("geometry")); i += len(d["features"])
+        if not d.get("exceededTransferLimit"): return
+
+
+def lt_cartelli(leggi):
+    """I cartelli «divieto ai camion» delle strade statali. A destra parlano a chi va verso i km che crescono, a sinistra agli altri."""
+    lati = {c["code"]: c["name"] for f in json.loads(leggi("lt-lati.json", KTVIS.split("/query")[0].format(0) + "?f=json"))["fields"] if f["name"] == "kelio_puse" for c in f["domain"]["codedValues"]}
+    pietre = {}
+    for x in ktvis(leggi, "lt-pietre", 24, "galiojimopabaiga+IS+NULL", "objectid,kelionr,piketas"): pietre.setdefault(x["attributes"]["kelionr"], []).append((x["attributes"]["piketas"] or 0, (x["geometry"]["x"], x["geometry"]["y"])))
+    rr = []
+    for x in ktvis(leggi, "lt-cartelli", 0, "ketkodas=%27304%27+AND+galiojimopabaiga+IS+NULL", "objectid,kelionr,vietakm,kelio_puse,kryptis,info"):
+        a = x["attributes"]; lato = lati.get(a["kelio_puse"], ""); s = piatto(a.get("info")); r = None; p = [round(x["geometry"][k], 6) for k in "xy"]
+        if SOPRA in lato or "kintamos" in s: continue                       # pannelli luminosi e cartelli su una corsia: non sono un divieto fisso
+        if a["kryptis"] in (1, 2) and a["vietakm"] is not None:
+            v = sorted(pietre.get(a["kelionr"], ()), key=lambda y: abs(y[0] - a["vietakm"])); prima = next((y for y in v if y[0] < a["vietakm"]), None); dopo = next((y for y in v if y[0] >= a["vietakm"]), None)
+            q = [y[1] if y and abs(y[0] - a["vietakm"]) < 3 else None for y in (prima, dopo)]
+            if all(q): r = round(rotta(q[0], q[1]) + (180 if a["kryptis"] == 2 else 0)) % 360
+        m = re.search(r"(\d+)\s*t\b", s)
+        rr.append(riga("lt-cartelli", str(a["objectid"]), punto=p, rotta=r, strada=a["kelionr"] if r is not None else None, minore="Nuova" in lato, cerca=5000, tipo="camion", t=float(m[1]) if m else 3.5,
+                       eccetto="destinazione" if re.search(r"aptarna|isskyrus|gyvento", s) else None, testo=" ".join(filter(None, (a["kelionr"], a.get("info"))))))
+    return rr, []
 
 
 def lituania(leggi):
@@ -356,18 +385,8 @@ def lituania(leggi):
             lim = limite(t, v)
             if lim: rr.append(riga("lt-limiti", f"{x['_id']}-{t}", linee=[linea], strada=(l.get("street") or "").split(" ")[0], verso=1 if l.get("direction") == "ONE_DIRECTION" else 0, eccetto=eccezione(lim, [linea]),
                                    dal=(x.get("startTime") or "")[:10], fino=(x.get("endTime") or "")[:10], testo=(l.get("street") or "")[:90], **lim))
-    out["lt-limiti"] = (rr, []); rr, i, u = [], 0, KTVIS.format(",".join(f"'{k}'" for k in SEGNI_LT))
-    try:
-        while True:
-            d = json.loads(leggi(f"lt-cartelli-{i}.json", u + str(i)))
-            for x in d["features"]:
-                a = x["attributes"]
-                if a["galiojimopabaiga"] or not x.get("geometry"): continue
-                s = piatto(a.get("info")); rr.append(riga("lt-cartelli", str(a["objectid"]), punto=[round(x["geometry"]["x"], 6), round(x["geometry"]["y"], 6)], strada=a["kelionr"], tipo=SEGNI_LT[a["ketkodas"]], t=3.5,
-                                                          eccetto="destinazione" if re.search(r"aptarna|isskyrus|gyvento", s) else None, testo=a.get("info")))
-            i += len(d["features"])
-            if not d.get("exceededTransferLimit"): break
-        out["lt-cartelli"] = (rr, [])
+    out["lt-limiti"] = (rr, [])
+    try: out["lt-cartelli"] = lt_cartelli(leggi)
     except (Illeggibile, ValueError, KeyError) as e: out["lt-cartelli"] = Illeggibile(str(e)[:160])
     return out
 
@@ -394,21 +413,36 @@ def renania(leggi):
             if x[a] and x[b]: ore.append(f"{x[a][:5]}-{x[b][:5]}")
         g = x["tage_einzl"]; gg = ",".join(n for n, c in zip(("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"), g) if c == "1") if len(g) == 7 and g not in ("0000000", "1111111") else ""
         ecc = "destinazione" if si("1020_30", "1020_12", "1026_35", "1024_14", "1026_36", "1026_37", "1026_38", "1053_36", "1053_37") else None
-        out.append(riga("sevas", f"{x['segment_id']}-{x['restrkn_id']}", linee=l, verso={"1": 1, "2": -1}.get(x["fahrtri"], 0), eccetto=eccezione(lim, l, ecc), orari=" ".join(filter(None, (gg, ",".join(ore)))), testo=x["name"], **lim))
+        out.append(riga("sevas", f"{x['segment_id']}-{x['restrkn_id']}", osm=int(x["osm_id"]) if x["osm_id"].isdigit() else None, linee=l, verso={"1": 1, "2": -1}.get(x["fahrtri"], 0), eccetto=eccezione(lim, l, ecc), orari=" ".join(filter(None, (gg, ",".join(ore)))), testo=x["name"], **lim))
     return {"sevas": (out, scarti)}
 
 
 # ---------------------------------------------------------------- Spagna
 
 BOE = "https://www.boe.es/datosabiertos/api/legislacion-consolidada/id/{}/texto"
-# le tre risoluzioni annuali; ogni gennaio ne esce una nuova con un altro numero
+# le risoluzioni annuali: ogni gennaio ne esce una nuova, con un altro numero, e la si cerca per titolo; queste valgono se la ricerca non risponde
 BOE_ATTI = {"dgt": "BOE-A-2026-1255", "navarra": "BOE-A-2026-2147", "catalogna": "BOE-A-2026-6095"}
+BOE_CHI = {"dgt": "ministerio del interior", "navarra": "navarra", "catalogna": "catalu"}
+BOE_CERCA = ("https://www.boe.es/datosabiertos/api/legislacion-consolidada?limit=20&query=%7B%22query%22%3A%7B%22query_string%22%3A%7B%22query%22%3A%22titulo%3A(%5C%22medidas%20especiales%20de%20regulaci%C3%B3n%20de%20tr%C3%A1fico"
+             "%5C%22%20OR%20%5C%22restricciones%20a%20la%20circulaci%C3%B3n%5C%22)%22%7D%7D%2C%22sort%22%3A%5B%7B%22fecha_publicacion%22%3A%22desc%22%7D%5D%7D")
 KMS = r"(\d+(?:[.,]\d+)?)"
+
+
+def boe_atti(t):
+    """L'ultima risoluzione dell'anno di ogni autorità, dall'elenco del BOE (dalla più nuova)."""
+    out = {}
+    for x in re.findall(r"<item>.*?</item>", t, re.S):
+        chi, tit = (piatto(html.unescape((re.search(rf"<{k}[^>]*>(.*?)</{k}>", x, re.S) or ["", ""])[1])) for k in ("departamento", "titulo"))
+        for f, k in BOE_CHI.items():
+            if k in chi and re.search(r"durante el ano \d{4}", tit): out.setdefault(f, re.search(r"BOE-A-\d{4}-\d+", x)[0])
+    return out
 
 
 def spagna(leggi):
     out = {}
-    for f, atto in BOE_ATTI.items():
+    try: atti = {**BOE_ATTI, **boe_atti(leggi("es-elenco.xml", BOE_CERCA).decode("utf8"))}
+    except Illeggibile: atti = BOE_ATTI
+    for f, atto in atti.items():
         try: out[f] = {"dgt": boe_tabelle, "navarra": boe_navarra, "catalogna": boe_catalogna}[f](leggi(f"es-{f}.xml", BOE.format(atto)).decode("utf8"))
         except (Illeggibile, IndexError) as e: out[f] = Illeggibile(str(e)[:160])
     return out

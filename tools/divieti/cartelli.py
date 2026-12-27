@@ -4,7 +4,7 @@ Un cartello dice dove il divieto comincia. Dove finisce lo dice il cartello ugua
 avanti sulla stessa strada: fra i due la strada è vietata nei due versi. Se non se ne trova uno, il divieto vale come dice
 la legge, dal cartello al primo incrocio, e solo nel verso di chi il cartello lo vede.
 """
-import math
+import math, re
 import geo
 
 VICINO_M = 25.0          # dal cartello alla strada
@@ -46,32 +46,37 @@ class Incroci:
         m = min(scelte, key=lambda x: x[:4]); return (m[4], m[2], m[3]), incrocio
 
 
-def aggancia(r, griglia):
-    """La strada del cartello: la più vicina, che vada nel verso in cui il cartello parla."""
-    m = None
+NUMERATA = re.compile(r"[ANRBE]\d+[A-Z]?|\d{3}")
+
+
+def aggancia(r, griglia, sigla):
+    """La strada del cartello: la più vicina che vada nel verso in cui il cartello parla; quella col suo numero, se la fonte lo dice."""
+    m = None; mia = sigla(r.get("strada"))
     for d, t, a, b, (v, i) in griglia.vicini(tuple(r["punto"]), VICINO_M):
+        if v.classe == "motorway" and mia not in v.sigle: continue                       # un cartello sulla complanare non chiude l'autostrada
+        if r.get("minore") and any(NUMERATA.fullmatch(s) for s in v.sigle): continue
         q = rotta(a, b); versi = [w for w in (1, -1) if not v.senso or v.senso == w]
         if r.get("rotta") is not None: versi = [w for w in versi if scarto(q if w > 0 else q + 180, r["rotta"]) < 50]
         if not versi: continue
-        p = d + (10 if v.classe == "service" else 0)
+        p = (bool(mia) and mia not in v.sigle, d + (10 if v.classe == "service" else 0))
         if m is None or p < m[0]: m = (p, v, i, t, versi)
     return m and m[1:]
 
 
-def stende(divieti, rete):
+def stende(divieti, rete, sigla):
     """Mette le `linee` ai divieti dati con un `punto`."""
     segni = [r for r in divieti if "punto" in r and "linee" not in r]
     if not segni: return
     inc = Incroci(rete.vie); posti = {}
     for r in segni:
-        r["_ag"] = aggancia(r, rete.g)
+        r["_ag"] = aggancia(r, rete.g, sigla)
         if r["_ag"]: v, i, t, versi = r["_ag"]; posti.setdefault((id(v), i), []).append((t, r, versi))
     def uguali(a, b): return a["tipo"] == b["tipo"] and abs((a.get("t") or a.get("m")) - (b.get("t") or b.get("m"))) < .05
     def cammina(r, v, i, t, w):
         """(percorso, trovato l'altro cartello, metri fino al primo incrocio) andando nel verso w."""
         a, b = v.punti[i], v.punti[i + 1]; qui = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
         linea, fatti, primo, taglio, visti = [qui], 0.0, None, 1, set()
-        while fatti < CERCA_M and (id(v), i) not in visti:
+        while fatti < r.get("cerca", CERCA_M) and (id(v), i) not in visti:
             visti.add((id(v), i)); p, q = (v.punti[i], v.punti[i + 1]) if w > 0 else (v.punti[i + 1], v.punti[i])
             for tt, s, versi in posti.get((id(v), i), ()):
                 f = tt if w > 0 else 1 - tt; x = (p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f); d = fatti + geo.metri(linea[-1], x)
