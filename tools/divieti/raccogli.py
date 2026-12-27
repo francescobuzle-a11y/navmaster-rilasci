@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""I divieti per i camion letti dagli elenchi ufficiali, uno per Paese, tutti nella stessa forma (divieti-<paese>.json).
+
+Regole, in ordine d'importanza:
+- entra solo quello che una fonte ufficiale scrive; una riga che non si capisce si conta fra le scartate, non si indovina;
+- una fonte che non risponde, vuota o molto più corta di prima non toglie niente: restano le sue righe di prima, con la
+  data dell'ultima lettura (`letto`). Così un divieto sparisce solo perché l'elenco non lo dice più;
+- «eccetto»: "destinazione" se la fonte lo scrive, "autorizzati" se passa solo chi ha il permesso, "non detto" dove
+  l'elenco non ha posto per le eccezioni e il tratto è lungo (un centro abitato): chi mappa lascia la consegna.
+
+Una riga: {id, fonte, strada, km: [da, a] | linee: [[[lon, lat], …], …], verso: 0 tutti e due, 1 nel verso della linea o
+dei km, -1 contrario, tipo: massa | asse | camion (t) | altezza | lunghezza | larghezza (m), eccetto, orari, dal, fino,
+solo_camion: il limite vale per i soli camion, testo}. Solo libreria standard.
+Uso: raccogli.py <paese>… --fuori cartella [--prima cartella] [--pagine cartella] [--salva cartella]
+"""
+import argparse, gzip, html, io, json, os, re, struct, subprocess, sys, time, unicodedata, zipfile
+from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import geo
+
+AGENTE = "road-restriction-check/1.0"
+CAMION_T = 40.0          # il camion di riferimento del motore (HgvProfile.REF_TRUCK_T): i limiti più alti non servono
+MENO_DI = 0.6            # un elenco più corto di così rispetto a prima non si crede
+
+CESTRIN = "https://www.cestrin.ro/restrictii/"
+KOZUT = "https://internet.kozut.hu/tehergepjarmuvekre-vonatkozo-korlatozasok/layers/Korltozstpusa_1.js"
+OOE = "https://e-gov.ooe.gv.at/at.gv.ooe.dorisdaten/DORIS_V/LKW_FAHRVERBOTE.zip"
+ANAS = "https://www.stradeanas.it/anas_ordinanzeweb/searchordinanze"
+BOLZANO = ("https://geoservices1.civis.bz.it/geoserver/p_bz-TransportNetwork/ows?service=WFS&version=2.0.0&request=GetFeature"
+           "&typeNames=p_bz-TransportNetwork:UseConditions-Limitations&outputFormat=application/json&srsName=EPSG:4326")
+PISA = "https://maps.provincia.pisa.it/metarepo2/api/datasets/limitiportata/download"
+
+
+class Illeggibile(Exception):
+    """La fonte non risponde, o non dice più le cose come le sappiamo leggere."""
+
+
+class Pagine:
+    """Le pagine dalla rete, o da una cartella (per le prove); con curl, che completa le catene dei certificati."""
+
+    def __init__(self, da=None, salva=None):
+        self.da, self.salva = da, salva
+
+    def __call__(self, nome, url, *form):
+        if self.da:
+            p = os.path.join(self.da, nome)
+            if not os.path.exists(p): raise Illeggibile(f"{nome}: non c'è")
+            return open(p, "rb").read()
+        c = ["curl", "-sSfL", "-m", "120", "--retry", "2", "-A", AGENTE, url]
+        for f in form: c += ["--data-urlencode", f]
+        r = subprocess.run(c, capture_output=True)
+        if r.returncode or not r.stdout: raise Illeggibile(f"{nome}: {r.stderr.decode(errors='replace').strip()[:160]}")
+        if self.salva: open(os.path.join(self.salva, nome), "wb").write(r.stdout)
+        return r.stdout
+
+
+def pulito(s):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s))).strip()
+
+
+def piatto(s):
+    s = unicodedata.normalize("NFD", (s or "").lower())
+    return "".join(c for c in s if not unicodedata.combining(c))
+
+
+def numero(s):
+    s = (s or "").strip().replace(",", ".")
+    return float(s) if re.fullmatch(r"\d+(\.\d+)?", s) else None
+
+
+def riga(fonte, i, **k):
+    d = {"id": f"{fonte}:{i}", "fonte": fonte, "verso": 0, "tipo": "massa", "eccetto": None}
+    d.update({a: b for a, b in k.items() if b not in (None, "", [], False) or a == "verso"})
+    return d
+
+
+# ---------------------------------------------------------------- Romania
+
+def tabella(pagina):
+    """Le righe di una tabella HTML, con le celle larghe ripetute vuote."""
+    t = pagina.decode("cp1252", "replace"); out = []
+    for tr in re.findall(r"<tr.*?</tr>", t, re.S | re.I):
+        c = []
+        for a, td in re.findall(r"<t[dh]([^>]*)>(.*?)</t[dh]>", tr, re.S | re.I):
+            m = re.search(r"colspan=[\"']?(\d+)", a)
+            c += [pulito(td)] + [""] * (int(m[1]) - 1 if m else 0)
+        if any(c): out.append(c)
+    return out
+
+
+MASSA_RO = re.compile(r"\bmasa\b|tonaj|greutate")
+PONTE_RO = re.compile(r"\bpod|supratravers|degrad|cedare|alunecare")
+
+
+def romania_elenco(righe, fonte, primo):
+    """I limiti di massa di un elenco CESTRIN; `primo` = la colonna della massa totala di sinistra."""
+    out, scarti = [], []
+    for r in righe:
+        if len(r) < primo + 2 or not re.fullmatch(r"\d+", r[0]) or r[1] not in ("DN", "A", "AUTOSTRADA"): continue
+        j = next((k for k in (13, 12, 14) if k < len(r) and MASSA_RO.search(piatto(r[k]))), None)
+        if j is None: continue
+        s = j - 13                                      # righe con una cella in più o in meno prima dei valori
+        if s == -1 and MASSA_RO.search(piatto(r[13])): s = 0
+        v = [numero(r[k]) for k in (primo + s, primo + s + 4) if k < len(r)]
+        v = [x for x in v if x]
+        ax = numero(r[primo + s + 1]) if primo + s + 1 < len(r) else None
+        km = [numero(r[k]) for k in (3, 5, 7, 9)]
+        if km[0] is None or km[1] is None or not (v or ax) or (v and min(v) < 1.5):
+            scarti.append(" ".join(x for x in r if x)[:140]); continue
+        a = km[0] + km[1] / 1000
+        b = km[2] + (km[3] or 0) / 1000 if km[2] is not None else a
+        if b < a: a, b = b, a
+        testo = " ".join(x for x in r[10:14] if x)
+        lungo = b - a > 0.6 and not PONTE_RO.search(piatto(" ".join(r[12:14])))
+        nome = ("A" if r[1].startswith("A") else "DN") + re.sub(r"^A(?=\d)", "", r[2].replace(" ", ""))
+        out.append(riga(fonte, f"{nome} {a:.3f}-{b:.3f} {min(v) if v else ax:g}{'' if v else 'a'}", strada=nome, km=[round(a, 3), round(b, 3)],
+                        t=min(v) if v else ax, tipo="massa" if v else "asse", eccetto="non detto" if lungo else None, testo=testo))
+    return list({x["id"]: x for x in out}.values()), scarti
+
+
+def romania(leggi):
+    indice = leggi("ro-indice.htm", CESTRIN).decode("cp1252", "replace")
+    link = [html.unescape(x) for x in re.findall(r'href="(restrictii/[^"]+)"', indice)]
+    def scegli(che):
+        x = [y for y in link if che in y]
+        if len(x) != 1: raise Illeggibile(f"CESTRIN: elenco {che} non trovato")
+        return CESTRIN + x[0].replace(" ", "%20")
+    perm = tabella(leggi("ro-perm.htm", scegli("/Permanente/")))
+    temp = tabella(leggi("ro-temp.htm", scegli("/Temporare/")))
+    if len(perm) < 3000 or not any("permanente" in piatto(" ".join(r)) for r in perm[:3]): raise Illeggibile("CESTRIN: elenco permanente non riconosciuto")
+    a, sa = romania_elenco(perm, "cestrin-permanente", 15)
+    b, sb = romania_elenco(temp, "cestrin-temporanea", 14)
+    c = romania_masse(tabella(leggi("ro-massa.htm", scegli("Masa%20maxima" if any("Masa%20maxima" in y for y in link) else "Masa maxima"))), a + b)
+    return {"cestrin-permanente": (a, sa), "cestrin-temporanea": (b, sb), "cestrin-massa": (c, [])}
+
+
+def romania_masse(righe, precise):
+    """L'elenco mensile dà la massa ammessa di ogni tratto di strada, arrotondata: serve solo dove nessuna riga precisa la spiega."""
+    out = []
+    for r in righe:
+        if len(r) < 8: continue
+        a, b, t = numero(r[2]), numero(r[3]), numero(r[7])
+        if a is None or b is None or not t or t >= CAMION_T: continue
+        nome = ("DN" if r[0] == "DN" else "A") + r[1]; t = {8: 7.5, 4: 3.5}.get(t, t)
+        if any(p["strada"] == nome and p["tipo"] == "massa" and p["t"] < CAMION_T and p["km"][0] <= b + .05 and p["km"][1] >= a - .05 for p in precise): continue
+        out.append(riga("cestrin-massa", f"{nome} {a:.3f}-{b:.3f} {t:g}", strada=nome, km=[a, b], t=t, eccetto="non detto", testo=f"{r[4]} - {r[5]} {r[6]}"))
+    return out
+
+
+def romania_ancore(leggi):
+    """Dove cadono i km, per chi li mette sulla mappa: gli incroci, i paesi e i capi di ogni strada scritti nell'elenco
+    mensile, e i punti del rilievo del rumore (ro-km.json: DN trafficate, fuori città, CC BY 4.0)."""
+    out, capi = [], {}
+    link = [html.unescape(x).replace(" ", "%20") for x in re.findall(r'href="(restrictii/[^"]+)"', leggi("ro-indice.htm", CESTRIN).decode("cp1252", "replace"))]
+    for r in tabella(leggi("ro-massa.htm", CESTRIN + next(x for x in link if "Masa" in x))):
+        if len(r) < 8 or numero(r[2]) is None or numero(r[3]) is None: continue
+        mia = ("DN" if r[0] == "DN" else "A") + r[1]; c = capi.setdefault(mia, [1e9, -1])
+        for km, p in ((numero(r[2]), r[4].upper()), (numero(r[3]), r[5].upper())):
+            c[0], c[1] = min(c[0], km), max(c[1], km)
+            if p.startswith("INT") or re.search(r"\bINT\b", p):
+                for t, n in re.findall(r"(?<![A-Z])(DN|DJ|A)\s?(\d+[A-Z]{0,2})\b", p.replace("INTDN", "INT DN")):
+                    if t + n != mia: out.append((mia, km, "incrocio", t + n))
+            else: out.append((mia, km, "posto", p))
+    q = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ro-km.json")
+    punti = [{"strada": s, "km": k, "punto": p} for s, k, p in json.load(open(q))["punti"]] if os.path.exists(q) else []
+    return [{"strada": s, "km": k, c: v} for s, k, c, v in sorted(set(out))] + [{"strada": s, "capi": c} for s, c in capi.items()] + punti
+
+
+# ---------------------------------------------------------------- Ungheria
+
+def ungheria(leggi):
+    t = leggi("hu.js", KOZUT).decode("utf8")
+    try: f = json.loads(t[t.index("{"):].strip().rstrip(";"))["features"]
+    except ValueError as e: raise Illeggibile(f"Magyar Közút: {e}")
+    if len(f) < 1500: raise Illeggibile(f"Magyar Közút: solo {len(f)} tratti")
+    out, scarti = [], []
+    for x in f:
+        p = x["properties"]
+        for tipo, t_, ecc in ((p["SULYKTIP_L"], p["SULYKORL"], p["SULYKIEG"]), (p["SULYKTIPP2"], p["SULYKORLP1"], p["SULYKIEGP1"])):
+            if not tipo: continue
+            m = re.search(r"\((\d+)(/c)?\)", tipo); segno = m[1] if m else ""
+            e = piatto(ecc)
+            if segno in ("52", "46", "47"): continue                 # merci pericolose, rimorchi: non sono limiti del camion intero
+            if segno == "53" and t_ is None: continue                 # zona a traffico limitato senza un peso
+            if segno not in ("38", "39", "43", "44", "53") or (t_ is None and segno != "43"): scarti.append(f"{p['KSZAM']} {p['KSZELV']} {tipo} {t_}"); continue
+            ore = re.search(r"(\d{1,2})(?::00)?\s*-\s*(\d{1,2})(?::00)?", ecc or "")
+            dest = re.search(r"ce?l?forg|aruszall|szallitas|cimzett", e)
+            km = [int(a) + int(b) / 1000 for a, b in (re.fullmatch(r"\s*(\d+)\s*\+\s*(\d+)\s*", p[k]).groups() for k in ("KSZELV", "VSZELV"))]
+            out.append(riga("kozut", f"{p['KSZAM']} {km[0]:.3f}-{km[1]:.3f} {segno} {t_ or ''} {int(p['PKOD'] or 0)}".strip(), strada=p["KSZAM"], km=km,
+                            linee=x["geometry"]["coordinates"], tipo={"39": "asse", "43": "camion"}.get(segno, "massa"), t=t_,
+                            eccetto="destinazione" if dest else "autorizzati" if "engedel" in e else None, solo_camion=segno == "44",
+                            orari=f"{int(ore[1]):02d}:00-{int(ore[2]) % 24:02d}:00" if ore else None, testo=ecc))
+    return {"kozut": (list({x["id"]: x for x in out}.values()), scarti)}
+
+
+# ---------------------------------------------------------------- Austria
+
+def dbf(b, enc="utf8"):
+    n, h, r = struct.unpack("<IHH", b[4:12]); campi, o = [], 32
+    while b[o] != 13: campi.append((b[o:o + 11].split(b"\0")[0].decode(), b[o + 16])); o += 32
+    for i in range(n):
+        q, d = h + i * r + 1, {}
+        for k, l in campi: d[k] = b[q:q + l].decode(enc, "replace").strip(); q += l
+        yield d
+
+
+def shp(b):
+    """Le linee di uno shapefile (anche con Z o M): per ogni riga le sue parti."""
+    o = 100
+    while o < len(b):
+        l = struct.unpack(">i", b[o + 4:o + 8])[0] * 2; r = b[o + 8:o + 8 + l]; o += 8 + l
+        if struct.unpack("<i", r[:4])[0] == 0: yield []; continue
+        np, nt = struct.unpack("<2i", r[36:44]); ini = list(struct.unpack(f"<{np}i", r[44:44 + 4 * np])) + [nt]; q = 44 + 4 * np
+        p = [struct.unpack("<2d", r[q + 16 * i:q + 16 * i + 16]) for i in range(nt)]
+        yield [p[a:c] for a, c in zip(ini, ini[1:])]
+
+
+DEST_AT = re.compile(r"ziel|quell|anrain|anlieg|zustell|lieferung")
+
+
+def austria_alta(leggi):
+    z = zipfile.ZipFile(io.BytesIO(leggi("at-ooe.zip", OOE)))
+    righe, linee = list(dbf(z.read("LKW_FAHRVERBOTE.dbf"))), list(shp(z.read("LKW_FAHRVERBOTE.shp")))
+    if len(righe) != len(linee) or len(righe) < 40: raise Illeggibile("Alta Austria: tabella e linee non tornano")
+    out, scarti = [], []
+    for r, l in zip(righe, linee):
+        t, c = numero(r["Gewicht_t"]), piatto(r["Ausnahmenl"])
+        if t is None or not l or float(r["Zeitraumbe"] or 0): scarti.append(f"{r['StraßenNr']} {r['Gewicht_t']} {r['Verbot_Bes'][:60]}"); continue
+        a, b, d = float(r["vonStrkm"]), float(r["bisStrkm"]), int(float(r["Richtung"]))
+        out.append(riga("ooe", f"{r['StraßenNr']} {a:.3f}-{b:.3f} {t:g} {d}", strada=r["StraßenNr"], km=[a, b], t=t,
+                        linee=[[geo.AUSTRIA_CENTRALE(x, y) for x, y in p] for p in l], verso={1: 1, 2: -1}.get(d, 0), solo_camion=True,
+                        eccetto="destinazione" if DEST_AT.search(c) else "autorizzati" if c else "non detto",
+                        testo=f"{r['Verordnung']}. {r['Ausnahmenl'][:160]}"))
+    return out, scarti
+
+
+def austria_gip(alta):
+    """L'archivio nazionale GIP, che gip.py ha già ridotto in at-gip.json.gz; le strade statali dell'Alta Austria le dà meglio `alta`."""
+    q = os.path.join(os.path.dirname(os.path.abspath(__file__)), "at-gip.json.gz")
+    if not os.path.exists(q): raise Illeggibile("manca at-gip.json.gz")
+    out, scarti = [], []
+    for r in json.load(gzip.open(q))["divieti"]:
+        n = piatto(r["nome"])
+        if alta and r["codice"].startswith("AT4") and re.fullmatch(r"[BL]\d+[a-z]?", r["strada"] or ""): continue
+        if re.search(r"zeitlich|nachtfahr|sommer|winter|\buhr\b", n): scarti.append(r["nome"]); continue
+        t = re.search(r"(?:uber|mehr als|>|gesamtgewicht von)\s*([\d,]+)\s?t", n); t = numero(t[1]) if t else {1: 3.5, 2: 7.5}.get(r["classe"])
+        out.append(riga("gip", r["id"], strada=r["strada"], t=t, tipo="massa" if t else "camion", linee=r["linee"], verso=r["verso"], eccetto="destinazione", solo_camion=bool(t), testo=f"{r['codice']} {r['nome']}"[:170]))
+    return out, scarti
+
+
+def austria(leggi):
+    esito = {}
+    try: esito["ooe"] = austria_alta(leggi)
+    except (Illeggibile, ValueError, KeyError) as e: esito["ooe"] = Illeggibile(str(e))
+    try: esito["gip"] = austria_gip(not isinstance(esito["ooe"], Exception))
+    except Illeggibile as e: esito["gip"] = e
+    return esito
+
+
+# ---------------------------------------------------------------- Italia
+
+MERCI_IT = r"trasporto (?:di )?merci|trasportano merci|autocarri|autotreni|autoarticolati|mezzi pesanti"
+STRADA_IT = re.compile(r"\b(SS|SP|SR|NSA|SGC|R\.\s?A\.|RA|A)\s*(\d+)\b([^,;]*?)\s(?:dal|al) km\s*(\d+)\+(\d+)(?:\s+al km\s*(\d+)\+(\d+))?([^;]{0,90})")
+
+
+def anas_strade(testo):
+    """I tratti di una frase ANAS: (strada, da km, a km, verso)."""
+    out = []
+    for m in STRADA_IT.finditer(testo):
+        su = re.match(r"\s*/?\s*(bis|ter|quater|quinquies|dir(?:\s?/?\s?[A-C])?|var(?:\s?/?\s?[A-C])?|racc)\b", m[3], re.I)
+        a = int(m[4]) + int(m[5]) / 1000; b = int(m[6]) + int(m[7]) / 1000 if m[6] else a
+        dopo = piatto(re.split(r"\b(?:SS|SP|SR|R\.A\.|NSA|SGC) \d", m[8])[0])
+        verso = -1 if "decrescente" in dopo or "carreggiata sinistra" in dopo else 1 if "crescente" in dopo or "carreggiata destra" in dopo else 0
+        out.append((re.sub(r"[.\s]", "", m[1]) + m[2] + (re.sub(r"[\s/]", "", su[1].lower()) if su else ""), min(a, b), max(a, b), verso))
+    return out
+
+
+def anas(leggi):
+    ordini = []
+    for lim in "TE":
+        p, tot = 1, 1
+        while p <= tot:
+            d = json.loads(leggi(f"it-anas-{lim}{p}.json", ANAS, "action=search_ordinanze", f"page={p}", "causa=*", "causa_dett=*", "area_compartimentale=*",
+                                 "strada=*", "numero_ordinanza=", f"limitazioni={lim}", f"data_validita_inizio={datetime.now():%Y-%m-%d}", "data_validita_fine=", f"random={p}"))
+            if not d.get("esito"): raise Illeggibile("ANAS: risposta senza esito")
+            tot = int(d["tot_pagine"]); ordini += d["results"]; p += 1
+            if not getattr(leggi, "da", None): time.sleep(1)
+    out, scarti = [], []
+    for o in {x["ID"]: x for x in ordini}.values():
+        for pezzo in re.split(r"L'Ordinanza sarà applicata all[ae] seguent[ei] tratt[ae]:?|L'Ordinanza sarà applicata alla tratta", pulito(o["RIEPILOGO"]))[1:]:
+            testa, _, coda = pezzo.partition("attuando i seguenti provvedimenti")
+            pp = piatto(coda)
+            if "divieto di transito" not in pp: continue
+            chi = pp.partition("interessera")[2]
+            # «tutti gli utenti tranne i veicoli sopra le 7,5 t» è una strada tenuta aperta ai soli camion, non un divieto per loro
+            chi = re.sub(r"tranne tutti veicoli.*?superiore a [\d.,]+\s?(?:t|m)\b", " ", chi)
+            limiti = []
+            m = re.search(r"veicoli (?:aventi|(che trasportano merci) con|(adibiti al trasporto [a-z ]*merci)[a-z ]*con|a motore[a-z ]*) ?massa[a-z ]*superiore a\s*([\d.,]+)\s*t", chi)
+            if m and "eccezionali" not in chi[max(0, m.start() - 60):m.end()]: limiti.append(("massa", {"t": numero(m[3]), "solo_camion": bool(m[1] or m[2])}))
+            for q in ("altezza", "lunghezza", "larghezza"):
+                m = re.search(q + r" superiore a\s*([\d.,]+)\s*m\b", chi)
+                if m and numero(m[1]): limiti.append((q, {"m": numero(m[1])}))
+            if not limiti and re.search(MERCI_IT, chi) and "superiore a" not in chi: limiti.append(("camion", {}))
+            if not limiti:
+                if re.search(r"massa|merci|superiore", chi): scarti.append(f"{o['NUMERO_ORDINANZA']}: {chi[:110]}")
+                continue
+            fine = re.search(r"fino al (\d\d)/(\d\d)/(\d{4})", coda); dal = re.search(r"a partire dal (\d\d)/(\d\d)/(\d{4})", coda)
+            ore = re.search(r"fascia oraria dalle (\d\d:\d\d) alle (\d\d:\d\d)", coda)
+            ecc = "destinazione" if re.search(r"(?:tranne|esclus|eccett|derog|ammess)[^.]{0,120}(?:resident|frontist|carico e scarico|destinat|diretti)", pp + piatto(testa)) else \
+                  "autorizzati" if re.search(r"(?:tranne|eccett|esclus)[^.]{0,60}autorizzat", pp + piatto(testa)) else None
+            tr = anas_strade(testa)
+            if not tr: scarti.append(f"{o['NUMERO_ORDINANZA']}: tratto non letto: {testa[:110]}")
+            for (s, a, b, v), (tipo, quanto) in ((x, y) for x in tr for y in limiti):
+                misura = quanto.get("t") or quanto.get("m") or ""
+                out.append(riga("anas", f"{o['NUMERO_ORDINANZA']} {s} {a:.3f}-{b:.3f} {tipo} {misura} {v}{' ' + ore[1] if ore else ''}", strada=s, km=[round(a, 3), round(b, 3)],
+                                tipo=tipo, verso=v, eccetto=ecc, orari="-".join(ore.groups()) if ore else None, dal="-".join(reversed(dal.groups())) if dal else None,
+                                fino="-".join(reversed(fine.groups())) if fine else None, testo=f"Ordinanza {o['NUMERO_ORDINANZA']}", **quanto))
+    return list({x["id"]: x for x in out}.values()), scarti
+
+
+def bolzano(leggi):
+    f = json.loads(leggi("it-bolzano.json", BOLZANO))["features"]
+    if len(f) < 500: raise Illeggibile(f"Bolzano: solo {len(f)} righe")
+    out, scarti = [], []
+    for x in f:
+        p = x["properties"]
+        tipo = {"Limite di peso": "massa", "Limite di altezza": "altezza", "Limite di lunghezza": "lunghezza", "Limite di larghezza": "larghezza"}.get(p["TYPE_IT"])
+        if not tipo: continue
+        e, g = p["EXCEPTION_IT"] or "", x["geometry"]
+        # «[5:00-20:00]» sotto «eccezione» non dice se il divieto vale in quelle ore o fuori: non si indovina
+        if "[" in e: scarti.append(f"{p['TYPE_IT']} {p['VALUE']} {e} ord. {p['ORDINANCE']}"); continue
+        out.append(riga("bolzano", str(p["ID"]), tipo=tipo, **{"t" if tipo == "massa" else "m": float(p["VALUE"])}, linee=[g["coordinates"]] if g["type"] == "LineString" else g["coordinates"],
+                        verso=1 if p["ONEWAY"] else 0,
+                        eccetto="destinazione" if "carico" in e else "autorizzati" if "autorizzati" in e else None, testo=f"Ord. {p['ORDINANCE']} {e}".strip()))
+    return out, scarti
+
+
+def pisa(leggi):
+    z = zipfile.ZipFile(io.BytesIO(leggi("it-pisa.zip", PISA)))
+    n = next((n for n in z.namelist() if n.endswith(".geojson")), None)
+    if not n: raise Illeggibile("Pisa: manca il GeoJSON")
+    out, scarti = [], []
+    for x in json.loads(z.read(n))["features"]:
+        p, g = x["properties"], x["geometry"]
+        if not g or not p.get("limite"): scarti.append(str(p)[:120]); continue
+        l = [g["coordinates"]] if g["type"] == "LineString" else g["coordinates"]
+        out.append(riga("pisa", str(int(p["id"])), strada=p["strada"].replace("_", "").replace(" ", ""), t=float(p["limite"]), linee=[[geo.GAUSS_BOAGA_OVEST(c[0], c[1]) for c in q] for q in l],
+                        eccetto="destinazione" if "destinazione" in piatto(p.get("deroghe")) else None, testo=f"Ord. {p['n ordinanz']}. {p.get('deroghe') or ''}".strip()))
+    return out, scarti
+
+
+def italia(leggi):
+    esito = {}
+    for n, f in (("anas", anas), ("bolzano", bolzano), ("pisa", pisa)):
+        try: esito[n] = f(leggi)
+        except (Illeggibile, ValueError, KeyError) as e: esito[n] = Illeggibile(str(e))
+    return esito
+
+
+PAESI = {"romania": romania, "hungary": ungheria, "austria": austria, "italy": italia}
+
+
+# ---------------------------------------------------------------- insieme
+
+def unisci(paese, nuovo, prima, ora):
+    """Il file del Paese: per ogni fonte le righe nuove, o quelle di prima se non si è letta o se è troppo più corta."""
+    out, note, vecchie = {"paese": paese, "fonti": {}, "divieti": []}, [], {}
+    for r in (prima or {}).get("divieti", []): vecchie.setdefault(r["fonte"], []).append(r)
+    for f in sorted(set(nuovo) | set(vecchie)):
+        v, n = vecchie.get(f, []), nuovo.get(f)
+        letto = ora; righe = scarti = None
+        if n is None or isinstance(n, Exception): note.append(f"AVVISO {f}: non letta ({n}), restano le {len(v)} righe di prima")
+        elif v and len(n[0]) < len(v) * MENO_DI: note.append(f"AVVISO {f}: {len(n[0])} righe contro {len(v)} di prima, restano quelle di prima")
+        else: righe, scarti = n
+        if righe is None: righe, letto, scarti = v, ((prima or {}).get("fonti", {}).get(f) or {}).get("letto"), []
+        a, b = {r["id"] for r in v}, {r["id"] for r in righe}
+        out["fonti"][f] = {"letto": letto, "righe": len(righe), "scartate": len(scarti)}
+        out["divieti"] += righe
+        note.append(f"{f}: {len(righe)} divieti, {len(scarti)} righe non capite" + (f", {len(b - a)} nuovi, {len(a - b)} tolti" if v else ""))
+        note += [f"  non capita: {s}" for s in scarti[:200]]
+    return out, note
+
+
+def main():
+    if sys.argv[1:] == ["--elenco"]: print("\n".join(PAESI)); return
+    ap = argparse.ArgumentParser()
+    ap.add_argument("paesi", nargs="+", choices=sorted(PAESI)); ap.add_argument("--fuori", required=True); ap.add_argument("--prima")
+    ap.add_argument("--pagine"); ap.add_argument("--salva")
+    a = ap.parse_args(); os.makedirs(a.fuori, exist_ok=True)
+    leggi = Pagine(a.pagine, a.salva); ora = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for p in a.paesi:
+        vecchio = os.path.join(a.prima, f"divieti-{p}.json") if a.prima else ""
+        prima = json.load(open(vecchio, encoding="utf8")) if os.path.exists(vecchio) else None
+        try: nuovo = PAESI[p](leggi)
+        except Illeggibile as e: nuovo = {f: e for f in ((prima or {}).get("fonti") or {p: 0})}
+        d, note = unisci(p, nuovo, prima, ora)
+        if p == "romania":
+            try: d["ancore"] = romania_ancore(leggi)
+            except (Illeggibile, StopIteration) as e: note.append(f"AVVISO ancore dei km non lette: {e}"); d["ancore"] = (prima or {}).get("ancore", [])
+        json.dump(d, open(os.path.join(a.fuori, f"divieti-{p}.json"), "w", encoding="utf8"), ensure_ascii=False, separators=(",", ":"))
+        print(f"== {p}"); print("\n".join(note))
+
+
+if __name__ == "__main__":
+    main()

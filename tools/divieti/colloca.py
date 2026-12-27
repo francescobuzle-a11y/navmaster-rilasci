@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""Mette i divieti ufficiali (divieti-<paese>.json di raccogli.py) sulle strade di OpenStreetMap.
+
+Entra l'estratto delle sole strade di grafo-nm.yml, esce lo stesso estratto con i
+divieti scritti come etichette OSM, che il motore legge già. Le strade si dividono dove il divieto comincia e finisce;
+i pezzi tengono il numero della strada intera, così i divieti di svolta restano validi. I dati di OSM non si allargano
+mai: fra il limite della mappa e quello ufficiale vale il più basso.
+
+Strada e km diventano un luogo così: le strade con quel numero, in fila, fanno da righello; lo tarano le pietre
+chilometriche di OSM e quello che l'elenco dice col suo km: incroci, paesi, i due capi. Un punto che non torna con gli
+altri si scarta. Una strada senza almeno due punti precisi, o che torna nei due versi, non si tara: i suoi divieti restano fuori, contati nel rapporto.
+
+Uso: colloca.py strade.osm.pbf divieti-<paese>.json uscita.osm.pbf [--punti punti.osm.pbf] [--rapporto rapporto.tsv]
+Serve pyosmium. I punti sono `n/highway=milestone n/place=city,town,village,hamlet,suburb` dell'estratto intero.
+"""
+import argparse, heapq, json, math, os, re, sys, unicodedata
+from datetime import date, timedelta
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import geo
+
+STRADE = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "road", "service"}
+MINORI = {"service", "track", "living_street"}
+LARGO_STESSA = 40.0     # l'altra carreggiata della stessa strada
+LARGO_LINEA = 25.0      # la linea ufficiale e quella di OSM
+BUCO_KM = 12.0          # una strada che perde il numero dentro una città
+DURATA = 45             # giorni: quanto può restare in giro una mappa prima della prossima
+PUNTO_M = 60.0          # più corto di così è un ponte, non un tratto
+
+
+def sigle(ref):
+    return {re.sub(r"[\s\-./]", "", r).upper() for r in re.split(r"[;,]", ref or "") if r.strip()}
+
+
+def sigla(s):
+    return re.sub(r"[\s\-./]", "", s or "").upper()
+
+
+class Via:
+    __slots__ = ("id", "nodi", "punti", "tag", "sigle", "classe", "senso", "coperti")
+
+    def __init__(self, id, nodi, punti, tag):
+        self.id, self.nodi, self.punti, self.tag = id, nodi, punti, tag
+        self.sigle = sigle(tag.get("ref")) | sigle(tag.get("nat_ref")) | sigle(tag.get("old_ref") if "ref" not in tag else None)
+        self.classe = tag["highway"].replace("_link", "")
+        o = tag.get("oneway", ""); self.senso = 1 if o in ("yes", "1", "true") or tag.get("junction") == "roundabout" or self.classe == "motorway" and o != "no" else -1 if o == "-1" else 0
+        self.coperti = {}
+
+
+# ---------------------------------------------------------------- il righello di una strada
+
+class Righello:
+    """La strada come una linea sola, da un capo all'altro, e i km che le corrispondono."""
+
+    def __init__(self, vie):
+        self.nodi = {}; g = {}
+        for v in vie:
+            for (a, pa), (b, pb) in zip(zip(v.nodi, v.punti), zip(v.nodi[1:], v.punti[1:])):
+                self.nodi[a], self.nodi[b] = pa, pb; d = geo.metri(pa, pb)
+                g.setdefault(a, {})[b] = d; g.setdefault(b, {})[a] = d
+        self._salda(g)
+        a = self._lontano(g, next(iter(g)))[0]; b, da = self._lontano(g, a)
+        self.asse = [b]
+        while self.asse[-1] != a: self.asse.append(da[self.asse[-1]])
+        self.punti = [self.nodi[n] for n in self.asse]; self.s = [0.0]
+        for p, q in zip(self.punti, self.punti[1:]): self.s.append(self.s[-1] + geo.metri(p, q))
+        self.lunga = self.s[-1]; self.posto = {n: s for n, s in zip(self.asse, self.s)}
+        self.griglia = geo.Griglia(0.01)
+        for i, (p, q) in enumerate(zip(self.punti, self.punti[1:])): self.griglia.metti(p, q, i)
+        self.buoni = []; self.catena = []
+
+    def _salda(self, g):
+        """Unisce i pezzi staccati (una strada che perde il numero in città) dai buchi più piccoli ai più larghi."""
+        di, k = {}, 0
+        for n in g:
+            if n in di: continue
+            pila = [n]; di[n] = k
+            while pila:
+                for y in g[pila.pop()]:
+                    if y not in di: di[y] = k; pila.append(y)
+            k += 1
+        capo = list(range(k))
+        def testa(x):
+            while capo[x] != x: capo[x] = capo[capo[x]]; x = capo[x]
+            return x
+        per = {}
+        for n, c in di.items(): per.setdefault(c, []).append(n)
+        scelti = [n for c in per.values() for n in {*[x for x in c if len(g[x]) == 1][:40], *c[::max(1, len(c) // 60)]}]
+        for raggio in (80, 400, 2000, 6000, BUCO_KM * 1000):
+            if len({testa(c) for c in per}) == 1: break
+            q = raggio / 70000; celle = {}; vicini = []
+            for n in scelti: celle.setdefault((int(self.nodi[n][0] // q), int(self.nodi[n][1] // q)), []).append(n)
+            for (x, y), nn in celle.items():
+                for i in (-1, 0, 1):
+                    for j in (-1, 0, 1):
+                        for b in celle.get((x + i, y + j), ()):
+                            for a in nn:
+                                if a < b and testa(di[a]) != testa(di[b]):
+                                    d = geo.metri(self.nodi[a], self.nodi[b])
+                                    if d <= raggio: vicini.append((d, a, b))
+            for d, a, b in sorted(vicini):
+                if testa(di[a]) != testa(di[b]): capo[testa(di[a])] = testa(di[b]); g[a][b] = g[b][a] = d * 1.05
+
+    @staticmethod
+    def _lontano(g, da):
+        dist, padre, h, ultimo = {da: 0.0}, {}, [(0.0, da)], da
+        while h:
+            d, n = heapq.heappop(h)
+            if d > dist[n]: continue
+            ultimo = n
+            for m, l in g[n].items():
+                if d + l < dist.get(m, 1e18): dist[m] = d + l; padre[m] = n; heapq.heappush(h, (d + l, m))
+        return ultimo, padre
+
+    def dove(self, p, raggio):
+        """La posizione sul righello del punto più vicino, in metri dall'inizio."""
+        m = min(self.griglia.vicini(p, raggio), key=lambda x: x[0], default=None)
+        return None if m is None else self.s[m[4]] + m[1] * (self.s[m[4] + 1] - self.s[m[4]])
+
+    def tara(self, ancore):
+        """Tiene la catena più pesante di punti (s, km, tolleranza, peso) che tornano fra loro. Serve che un verso dei km vinca
+        chiaramente sull'altro, e che restino due punti precisi: False se no."""
+        esiti = []
+        for segno in (1, -1):
+            a = sorted(set(ancore), key=lambda x: (x[0], segno * x[1])); n = [x[3] for x in a]; prima = [-1] * len(a)
+            for i in range(len(a)):
+                for j in range(max(0, i - 500), i):
+                    ds, dk = a[i][0] - a[j][0], segno * (a[i][1] - a[j][1]) * 1000
+                    if ds < 1 or dk <= 0 or n[j] + a[i][3] <= n[i]: continue
+                    if abs(ds - dk) <= a[i][2] + a[j][2] + .025 * ds: n[i], prima[i] = n[j] + a[i][3], j
+            c = []
+            if n:
+                i = max(range(len(a)), key=n.__getitem__)
+                while i >= 0: c.append(a[i]); i = prima[i]
+            esiti.append((sum(x[3] for x in c), c[::-1]))
+        esiti.sort(key=lambda x: -x[0]); (p, c), (q, _) = esiti
+        self.catena = c; fini = [x for x in c if x[2] <= 400]
+        # due punti precisi, o uno solo con almeno tre paesi che tornano
+        basta = len(fini) >= 2 and fini[-1][0] - fini[0][0] > 300 or len(fini) == 1 and len(c) >= 4
+        self.buoni = [(x[0], x[1]) for x in fini] if basta and p >= 2 and p >= 1.25 * q else []; self.cresce = c[-1][1] > c[0][1] if len(c) > 1 else True
+        return bool(self.buoni)
+
+    def metro(self, km):
+        """Dove cade un km: (s, distanza in metri dal punto noto più vicino)."""
+        b = self.buoni; su = self.cresce
+        c = b if su else b[::-1]
+        fuori = min(abs(km - k) for _, k in c) * 1000
+        if km <= c[0][1]: s = c[0][0] + (km - c[0][1]) * (1000 if su else -1000)
+        elif km >= c[-1][1]: s = c[-1][0] + (km - c[-1][1]) * (1000 if su else -1000)
+        else:
+            i = next(i for i in range(len(c) - 1) if c[i][1] <= km <= c[i + 1][1]); (s0, k0), (s1, k1) = c[i], c[i + 1]
+            s = s0 + (s1 - s0) * (km - k0) / (k1 - k0) if k1 > k0 else s0
+        return s, fuori
+
+    def taglia(self, a, b):
+        a, b = max(0.0, min(a, b)), min(self.lunga, max(a, b))
+        if b - a < 1: return []
+        def punto(s):
+            i = max(0, min(len(self.s) - 2, _cerca(self.s, s))); d = self.s[i + 1] - self.s[i]; f = (s - self.s[i]) / d if d else 0
+            p, q = self.punti[i], self.punti[i + 1]; return p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f
+        return [punto(a)] + [p for p, s in zip(self.punti, self.s) if a < s < b] + [punto(b)]
+
+
+def _cerca(v, x):
+    lo, hi = 0, len(v)
+    while lo < hi:
+        m = (lo + hi) // 2
+        if v[m] <= x: lo = m + 1
+        else: hi = m
+    return lo - 1
+
+
+def km_pietra(tag):
+    m = re.fullmatch(r"\s*(?:km\s*)?(\d{1,4})(?:[.,+ ](\d{1,3}))?\s*(?:km)?\s*", (tag.get("distance") or tag.get("pk") or tag.get("railway:position") or "").lower())
+    if not m: return None
+    return int(m[1]) + (int(m[2].ljust(3, "0")) / 1000 if m[2] else 0)
+
+
+# ---------------------------------------------------------------- dalla linea alle strade
+
+def angolo(a, b, c, d):
+    k = math.cos(math.radians(a[1]))
+    u, v = ((b[0] - a[0]) * k, b[1] - a[1]), ((d[0] - c[0]) * k, d[1] - c[1])
+    n = math.hypot(*u) * math.hypot(*v)
+    return (u[0] * v[0] + u[1] * v[1]) / n if n else 0.0
+
+
+class Rete:
+    def __init__(self, vie):
+        self.vie = vie; self.g = geo.Griglia(0.0015)
+        for v in vie:
+            for i, (a, b) in enumerate(zip(v.punti, v.punti[1:])): self.g.metti(a, b, (v, i))
+
+    def copri(self, r):
+        """I tratti di strada sotto la linea del divieto: {via: {tratto: quota di linea nel verso della via}} e i metri della linea coperti."""
+        strada = sigla(r.get("strada")); tutti, presi = {}, 0.0; tot = 0.0
+        for linea in r["linee"]:
+            for a, b in zip(linea, linea[1:]):
+                l = geo.metri(a, b)
+                if l < .5: continue
+                n = max(1, round(l / 20)); tot += l
+                for k in range(n):
+                    f = (k + .5) / n; p = (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f)
+                    vicini = []
+                    for d, t, c, e, (v, i) in self.g.vicini(p, LARGO_STESSA):
+                        if v.classe not in STRADE: continue
+                        co = angolo(a, b, c, e)
+                        if abs(co) < .8: continue
+                        stessa = strada and strada in v.sigle
+                        if d > (LARGO_STESSA if stessa else LARGO_LINEA): continue
+                        vicini.append((not stessa, d + (12 if v.classe in MINORI else 0) + (8 if v.tag["highway"].endswith("_link") else 0), d, v, i, co))
+                    if not vicini: continue
+                    m = min(vicini, key=lambda x: x[:3]); presi += l / n
+                    buoni = [m]
+                    # la stessa strada con le carreggiate divise: anche l'altra, se il divieto è dei due versi
+                    if m[3].senso: buoni += [x for x in vicini if x[3] is not m[3] and x[3].senso and x[3].sigle & (m[3].sigle or {0}) and x[3].classe == m[3].classe and x[5] * x[3].senso * m[5] * m[3].senso < 0]
+                    for x in buoni:
+                        v, i, co = x[3:]
+                        z = tutti.setdefault(id(v), (v, {}))[1].setdefault(i, [0.0, 0.0]); z[0 if co > 0 else 1] += l / n
+        out = []
+        for v, q in tutti.values():
+            for i, (av, ind) in sorted(q.items()):
+                seg = geo.metri(v.punti[i], v.punti[i + 1])
+                if av + ind < min(seg * .5, 40, tot * .4): continue
+                out.append((v, i, 1 if av >= ind else -1))
+        return out, presi, tot
+
+
+def etichette(tag, r, verso):
+    """Le etichette OSM del divieto da aggiungere; {} se la mappa ha già altrettanto o di più. verso: 0, 1, -1 nella via."""
+    t, dest = r.get("t"), r["eccetto"] in ("destinazione", "non detto")
+    if r["tipo"] in MISURE:
+        # il motore non conosce le deroghe sulle misure, né gli orari: chi ne ha resta fuori, invece di chiudere a tutti
+        if r["eccetto"] or r.get("orari") or verso: return {}
+        k = MISURE[r["tipo"]]; v = [x for x in (metri_di(tag.get(j)) for j in k) if x]
+        return {} if v and min(v) <= r["m"] + .01 else {k[0]: f"{r['m']:g}"}
+    if r.get("orari"):
+        return {} if "hgv:conditional" in tag else {"hgv:conditional": f"no @ ({r['orari']})"}
+    if r["tipo"] == "asse":
+        v = tonnellate(tag.get("maxaxleload")); return {} if v and v <= t else {"maxaxleload": f"{t:g}"}
+    if r["tipo"] == "camion" or t is None:
+        if tag.get("hgv") in ("no", "destination", "delivery", "private"): return {}
+        return {"hgv": "destination" if dest or verso else "no"}
+    if tag.get("hgv") == "no" and "hgv:conditional" not in tag: return {}
+    if r.get("solo_camion") or verso:
+        base = "maxweightrating:hgv" + ({1: ":forward", -1: ":backward"}.get(verso, ""))
+        for k in ("maxweightrating:hgv", "maxweightrating", "maxweight:hgv", "maxweight", base):
+            v = tonnellate(tag.get(k))
+            if v and v <= t + .01: return {}
+        # senza deroga il motore non distingue i versi: chi vieta un verso solo lascia l'altro
+        return {base: f"{t:g}", **({base + ":conditional": "none @ destination"} if dest or verso else {})}
+    v = tonnellate(tag.get("maxweight"))
+    if v and v <= t + .01: return {}
+    return {"maxweight": f"{t:g}", **({"maxweight:conditional": "none @ destination"} if dest else {})}
+
+
+MISURE = {"altezza": ("maxheight", "maxheight:physical"), "lunghezza": ("maxlength",), "larghezza": ("maxwidth", "maxwidth:physical")}
+# le misure del camion più grande che l'app conosce: un limite più alto non lo riguarda
+CAMION_M = {"altezza": 4.2, "lunghezza": 18.8, "larghezza": 2.6}
+
+
+def tonnellate(s):
+    m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*t?\s*", s or ""); return float(m[1].replace(",", ".")) if m else None
+
+
+def metri_di(s):
+    m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*m?\s*", s or ""); return float(m[1].replace(",", ".")) if m else None
+
+
+def quale(tag, r):
+    """Che cosa dice già la mappa su quel pezzo: «niente», «uguale», «più basso», «più alto», «altro»."""
+    c = [tonnellate(tag.get(k)) for k in ("maxweight", "maxweightrating", "maxweightrating:hgv", "maxweight:hgv")]
+    c = [x for x in c if x]
+    if r["tipo"] in MISURE: c = [x for x in (metri_di(tag.get(k)) for k in MISURE[r["tipo"]]) if x]
+    if r["tipo"] == "asse": c = [x for x in [tonnellate(tag.get("maxaxleload"))] if x]
+    if not c: return "altro" if tag.get("hgv") in ("no", "destination", "delivery") or "hgv:conditional" in tag or "maxweight:conditional" in tag else "niente"
+    t = r.get("t") or r.get("m") or 0; v = min(c)
+    return "uguale" if abs(v - t) < .3 else "più basso" if v < t else "più alto"
+
+
+# ---------------------------------------------------------------- tutto insieme
+
+def leggi(pbf, punti, divieti, ancore):
+    """Le vie che servono: quelle con una sigla cercata, e quelle vicine a una linea ufficiale; e le pietre."""
+    import osmium
+    con_km = {sigla(r["strada"]) for r in divieti if "linee" not in r}
+    cerca = con_km | {sigla(a["incrocio"]) for a in ancore if "incrocio" in a and sigla(a["strada"]) in con_km}
+    celle = set(); q = 0.002
+    for r in divieti:
+        for l in r.get("linee", ()):
+            for a, b in zip(l, l[1:]):
+                n = max(1, int(geo.metri(a, b) / 100))
+                for k in range(n + 1):
+                    x, y = math.floor((a[0] + (b[0] - a[0]) * k / n) / q), math.floor((a[1] + (b[1] - a[1]) * k / n) / q)
+                    celle.update((x + i, y + j) for i in (-1, 0, 1) for j in (-1, 0, 1))
+    vie, pietre, luoghi = [], [], {}
+    for o in osmium.FileProcessor(punti, osmium.osm.NODE) if punti and con_km else ():
+        p = (o.location.lon, o.location.lat)
+        if o.tags.get("highway") == "milestone":
+            k = km_pietra(o.tags)
+            if k is not None: pietre.append((p, k, sigle(o.tags.get("ref")) | sigle(o.tags.get("road"))))
+        for n in {o.tags.get("name"), o.tags.get("name:it"), o.tags.get("old_name")} - {None} if "place" in o.tags else (): luoghi.setdefault(posto(n), []).append(p)
+    for o in osmium.FileProcessor(pbf).with_locations().with_filter(osmium.filter.KeyFilter("highway")):
+        if o.is_way():
+            h = o.tags["highway"]
+            if h.replace("_link", "") not in STRADE: continue
+            mia = sigle(o.tags.get("ref")) & cerca
+            if not mia:
+                if not celle: continue
+                if not any((math.floor(n.lon / q), math.floor(n.lat / q)) in celle for n in o.nodes if n.location.valid()): continue
+            nn = [n for n in o.nodes if n.location.valid()]
+            if len(nn) > 1: vie.append(Via(o.id, [n.ref for n in nn], [(n.lon, n.lat) for n in nn], {t.k: t.v for t in o.tags}))
+    return vie, pietre, luoghi
+
+
+def posto(s):
+    s = re.sub(r"\(.*?\)|\bP\.?\s?T\.?\s?F\.?", " ", unicodedata.normalize("NFD", s.upper().replace("Î", "I").replace("Â", "A")))
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9]+", " ", re.sub(r"\b(LIM|MUN|IES|INTR|CENTRU|ORAS|MUNICIPIUL)\b\.?", " ", s))).strip()
+
+
+def capi(kk, g, mie, per, luoghi, segna):
+    """I due capi della strada intera, se è lunga quanto dice l'elenco: quale è il km più basso lo dicono i nomi dei posti."""
+    lontani = []
+    for k in kk:
+        d = [1e9, 1e9]
+        for x in mie:
+            if x.get("km") != k: continue
+            for i, c in enumerate((g.punti[0], g.punti[-1])):
+                for p in luoghi.get(posto(x["posto"]), ()) if "posto" in x else (p for v in per.get(sigla(x.get("incrocio")), ()) for p in v.punti): d[i] = min(d[i], geo.metri(c, p))
+        lontani.append(d)
+    (a0, a1), (b0, b1) = lontani; dritto, rovescio = min(a0, 5e4) + min(b1, 5e4), min(a1, 5e4) + min(b0, 5e4)
+    for d, k, bene in ((0.0, kk[0], dritto < .7 * rovescio), (g.lunga, kk[1], dritto < .7 * rovescio), (0.0, kk[1], rovescio < .7 * dritto), (g.lunga, kk[0], rovescio < .7 * dritto)):
+        segna(d, k, 400, 1.2 if bene else .8)
+
+
+def righelli(vie, pietre, luoghi, divieti, ancore):
+    """Un righello tarato per ogni strada con divieti dati a km."""
+    per, mie = {}, {}
+    for v in vie:
+        if v.tag["highway"].endswith("_link"): continue
+        for s in v.sigle: per.setdefault(s, []).append(v)
+    for a in ancore: mie.setdefault(sigla(a["strada"]), []).append(a)
+    out, note = {}, {}
+    for s in sorted({sigla(r["strada"]) for r in divieti if "linee" not in r}):
+        if s not in per: note[s] = "strada non trovata in OSM"; continue
+        g = Righello(per[s]); a = []
+        def segna(d, km, toll, peso):
+            if not any(abs(d - x[0]) < 150 and x[1] == km and x[2] <= toll for x in a): a.append((round(d, 1), km, toll, peso))
+        for p, km, ss in pietre:
+            if ss and s not in ss and any(re.search(r"[A-Z]", x) for x in ss): continue
+            d = g.dove(p, 40)
+            if d is not None: segna(d, km, 80, 1.0)
+        for x in mie.get(s, ()):
+            if "punto" in x:
+                d = g.dove(x["punto"], 150)
+                if d is not None: segna(d, x["km"], 100, 1.0)
+            elif "incrocio" in x:
+                for v in per.get(sigla(x["incrocio"]), ()):
+                    for n in v.nodi:
+                        if n in g.posto: segna(g.posto[n], x["km"], 200, 1.0); break
+            elif "posto" in x:
+                for p in luoghi.get(posto(x["posto"]), ()):
+                    d = g.dove(p, 3000)
+                    if d is not None: segna(d, x["km"], 2500, .4)
+            elif "capi" in x: capi(x["capi"], g, mie[s], per, luoghi, segna)
+        note[s] = f"{g.lunga / 1000:.1f} km, {len(a)} punti noti"
+        g.noti = a
+        if g.tara(a): out[s] = g; note[s] += f", {len(g.buoni)} buoni"
+        else:
+            note[s] += f", NON TARATA ({len(g.catena)} tornano)"
+            # un divieto lungo quanto la strada intera non ha bisogno di sapere da che parte si conta
+            if any(abs(r["km"][1] - r["km"][0] - g.lunga / 1000) < .15 * g.lunga / 1000 and r["km"][0] < .1 for r in divieti if sigla(r["strada"]) == s): out[s] = g; g.intera = True; note[s] += ", divieto su tutta"
+    return out, note
+
+
+def linea_dai_km(r, g, vie_strada):
+    """La linea di un divieto dato a km; un punto solo si allarga al ponte più vicino, se c'è."""
+    if getattr(g, "intera", False):
+        return [g.punti] if r["km"][0] < .1 and abs(r["km"][1] - g.lunga / 1000) < .15 * g.lunga / 1000 else []
+    (a, fa), (b, fb) = g.metro(r["km"][0]), g.metro(r["km"][1]); r["_lontano"] = round(max(fa, fb))
+    if min(a, b) > g.lunga + 500 or max(a, b) < -500: return []
+    if abs(a - b) < PUNTO_M:
+        c = (a + b) / 2; m = None
+        for v in vie_strada:
+            if v.tag.get("bridge") in (None, "no"): continue
+            s = [g.dove(p, 30) for p in (v.punti[0], v.punti[-1])]
+            if None in s: continue
+            d = 0 if min(s) <= c <= max(s) else min(abs(c - x) for x in s)
+            if d < 200 and (m is None or d < m[0]): m = (d, min(s), max(s))
+        a, b = (m[1], m[2]) if m else (c - 15, c + 15)
+        r["_ponte"] = bool(m)
+    l = g.taglia(a, b)
+    if (g.metro(r["km"][0])[0] > g.metro(r["km"][1])[0]) == (a < b): l = l[::-1]
+    return [l] if l else []
+
+
+def principale(pbf, punti, file, fuori, rapporto=None):
+    dati = json.load(open(file, encoding="utf8")); oggi = date.today(); divieti, presto = [], 0
+    for r in dati["divieti"]:
+        if r["tipo"] == "massa" and r["t"] >= 40 or r["tipo"] == "asse" and r["t"] >= 11.5 or r["tipo"] in MISURE and r["m"] >= CAMION_M[r["tipo"]]: continue
+        # la mappa dura settimane: un divieto che finisce prima, o non è ancora cominciato, non ci entra
+        if r.get("fino", "9") < (oggi + timedelta(days=DURATA)).isoformat() or r.get("dal", "0") > oggi.isoformat(): presto += 1; continue
+        divieti.append(r)
+    ancore = dati.get("ancore", [])
+    vie, pietre, luoghi = leggi(pbf, punti, divieti, ancore)
+    print(f"{len(divieti)} divieti che toccano il camion, {presto} lasciati fuori perché finiscono presto o devono cominciare, {len(vie)} strade lette, {len(pietre)} pietre")
+    rig, note = righelli(vie, pietre, luoghi, divieti, ancore)
+    for s, n in note.items(): print(f"  {s}: {n}")
+    per = {}
+    for v in vie:
+        for s in v.sigle: per.setdefault(s, []).append(v)
+    for r in divieti:
+        if "linee" not in r:
+            g = rig.get(sigla(r["strada"])); r["linee"] = linea_dai_km(r, g, per[sigla(r["strada"])]) if g else []; r["_km"] = True
+    rete = Rete(vie); righe = [];
+    for r in divieti:
+        if not r["linee"]: righe.append((r, "non collocato", 0, 0, "", "")); continue
+        cop, presi, tot = rete.copri(r); det, nomi = {}, {}; nuovo = 0.0; m_tot = 0.0
+        for v, i, senso in cop:
+            verso = 0 if r["verso"] == 0 or v.senso else senso * r["verso"]
+            if r["verso"] and v.senso and senso * r["verso"] != v.senso: continue
+            l = geo.metri(v.punti[i], v.punti[i + 1]); m_tot += l
+            n = v.tag.get("ref") or v.tag.get("name") or v.classe; nomi[n] = nomi.get(n, 0) + l
+            k = quale(v.tag, r); det[k] = det.get(k, 0) + l
+            e = etichette({**v.tag, **v.coperti.get(i, {})}, r, verso)
+            if e: v.coperti.setdefault(i, {}).update(e); nuovo += l
+        esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
+        r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
+        righe.append((r, esito, m_tot, nuovo, max(det, key=det.get) if det else "", (r["linee"][0][0], r["linee"][-1][-1])))
+    if fuori: scrivi(pbf, fuori, {v.id: v for v in vie if v.coperti})
+    if rapporto:
+        with open(rapporto, "w", encoding="utf8") as f:
+            f.write("esito\tid\tstrada\tda\ta\tt\ttipo\teccetto\torari\tmetri\tnuovi\tosm\tlontano_da_un_punto_noto\tponte\tinizio\tfine\tvie\ttesto\n")
+            for r, e, m, n, k, p in righe:
+                km = r.get("km", ["", ""]); q = [f"{x[1]:.5f},{x[0]:.5f}" for x in p] if p else ["", ""]
+                f.write("\t".join(str(x) for x in (e, r["id"], r.get("strada", ""), km[0], km[1], r.get("t", r.get("m", "")), r["tipo"], r["eccetto"] or "", r.get("orari", ""), round(m), round(n), k,
+                                                  r.get("_lontano", ""), r.get("_ponte", ""), *q, r.get("_vie", "").replace("\t", " "), (r.get("testo") or "").replace("\t", " "))) + "\n")
+    c = {}
+    for r, e, m, n, k, p in righe:
+        z = c.setdefault(e, [0, 0.0, 0.0]); z[0] += 1; z[1] += m / 1000; z[2] += n / 1000
+    for e, (n, m, x) in sorted(c.items()): print(f"{e}: {n} divieti, {m:.0f} km di strada, di cui {x:.0f} km che la mappa non aveva")
+    return righe
+
+
+def scrivi(pbf, fuori, vie):
+    """Lo stesso file, con le vie toccate divise in pezzi (stesso numero) e le etichette dei divieti."""
+    import osmium
+    n = 0
+    with osmium.SimpleWriter(fuori, overwrite=True) as w:
+        # tutto il resto passa da un file all'altro senza entrare in Python: è dieci volte più svelto
+        for o in osmium.FileProcessor(pbf).with_filter(osmium.filter.EntityFilter(osmium.osm.WAY)).with_filter(osmium.filter.IdFilter(vie)).handler_for_filtered(w):
+            v = vie[o.id]
+            ref = [x.ref for x in o.nodes]; pos = {}; k = 0
+            for j, x in enumerate(ref):                       # i nodi senza posizione non erano fra quelli letti
+                if k < len(v.nodi) and v.nodi[k] == x: pos[k] = j; k += 1
+            seg = [{} for _ in range(len(ref) - 1)]
+            for i, e in v.coperti.items():
+                if i in pos and i + 1 in pos:
+                    for j in range(pos[i], pos[i + 1]): seg[j] = e
+            a = 0
+            for j in range(1, len(seg) + 1):
+                if j == len(seg) or seg[j] != seg[a]:
+                    w.add_way(osmium.osm.mutable.Way(base=o, nodes=ref[a:j + 1], tags={**{t.k: t.v for t in o.tags}, **seg[a]})); n += 1; a = j
+    print(f"scritto {fuori}: {len(vie)} strade cambiate, {n} pezzi")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(); ap.add_argument("pbf"); ap.add_argument("divieti"); ap.add_argument("fuori"); ap.add_argument("--rapporto"); ap.add_argument("--punti")
+    a = ap.parse_args(); principale(a.pbf, a.punti, a.divieti, None if a.fuori == "-" else a.fuori, a.rapporto)

@@ -114,8 +114,40 @@ jobs:
           rm -f src.osm.pbf
           osmium tags-filter region.osm.pbf w/highway=$VEHICLE_ROADS w/route=ferry,shuttle_train r/type=restriction \
             -o roads.osm.pbf --overwrite
+          # the milestones and the towns, to place the official truck bans given as road + km (next step)
+          osmium tags-filter region.osm.pbf n/highway=milestone n/place=city,town,village,hamlet,suburb -o punti.osm.pbf --overwrite
           rm region.osm.pbf
           ls -la
+      # the truck bans of the official lists (tools/divieti of this repository), written on the roads as OSM tags before
+      # the import: the engine reads them like the ones of the map. A country without a list, or a list that cannot be read,
+      # is built with the map alone, and the run says so. The lists read last time are kept in the cache: a source that does
+      # not answer today keeps the bans of last time
+      - name: Strumenti dei divieti ufficiali
+        uses: actions/checkout@v4
+        with: {path: rilasci, sparse-checkout: tools/divieti}
+      - name: Elenchi dei divieti letti l'ultima volta
+        uses: actions/cache@v4
+        with:
+          path: /mnt/w/divieti
+          key: divieti-${{ matrix.region }}-${{ github.run_id }}
+          restore-keys: divieti-${{ matrix.region }}-
+      - name: Divieti ufficiali per i camion
+        working-directory: /mnt/w
+        run: |
+          P="${{ matrix.region }}"; [ "$P" = "test" ] && P=italy
+          D=$GITHUB_WORKSPACE/rilasci/tools/divieti; mkdir -p divieti segnalazioni
+          if ! python3 $D/raccogli.py --elenco | grep -qx "$P"; then echo "$P: nessun elenco ufficiale, valgono i divieti della mappa"; exit 0; fi
+          pip install -q "osmium==4.*"
+          if python3 $D/raccogli.py "$P" --fuori divieti --prima divieti > divieti.txt 2>&1 \
+             && python3 $D/colloca.py roads.osm.pbf "divieti/divieti-$P.json" con-divieti.osm.pbf --punti punti.osm.pbf --rapporto "segnalazioni/divieti-${{ matrix.region }}.tsv" >> divieti.txt 2>&1 \
+             && [ $(stat -c%s con-divieti.osm.pbf) -ge $(( $(stat -c%s roads.osm.pbf) * 98 / 100 )) ]; then
+            mv con-divieti.osm.pbf roads.osm.pbf
+          else
+            echo "::warning::${{ matrix.region }}: divieti ufficiali non messi, grafo con i soli divieti della mappa"; rm -f con-divieti.osm.pbf
+          fi
+          grep '^AVVISO' divieti.txt | sed "s/^AVVISO/::warning::${{ matrix.region }}: divieti,/" || true
+          { echo "### Divieti ufficiali per i camion, ${{ matrix.region }}"; echo; echo '```'; grep -v '^  ' divieti.txt | tail -20; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          tail -60 divieti.txt
       - name: Modello del terreno (pendenze del camion)
         working-directory: /mnt/w
         env:

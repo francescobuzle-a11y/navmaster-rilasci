@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Le prove della raccolta dei divieti, senza rete: lettori su righe vere accorciate, righello su una strada inventata,
+e il giro completo su una mappa piccola. Uso: prove.py (serve pyosmium)."""
+import json, os, sys, tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import colloca, geo, raccogli
+
+M = 1 / 111195.0        # un metro in gradi di latitudine
+
+
+def vicino(a, b, eps): assert abs(a - b) <= eps, f"{a} invece di {b}"
+
+
+# ---------------------------------------------------------------- lettori
+
+def prova_anas_tratti():
+    t = raccogli.anas_strade("SS 624 PALERMO - SCIACCA dal km 14+300 al km 20+300 entrambe")
+    assert t == [("SS624", 14.3, 20.3, 0)], t
+    assert raccogli.anas_strade("SS 73 BIS DI BOCCA TRABARIA dal km 50+200 al km 50+350 su tutte le corsie")[0][0] == "SS73bis"
+    assert raccogli.anas_strade("R.A. 13 RACCORDO AUTOSTRADALE A/4 - TRIESTE dal km 16+162 al km 17+020")[0] == ("RA13", 16.162, 17.02, 0)
+    due = raccogli.anas_strade("SS 280 DEI DUE MARI dal km 18+640 al km 21+400 su tutte le corsie , direzione LT-CZ SS 280 DEI DUE MARI dal km 23+600 al km 20+100")
+    assert len(due) in (1, 2) and due[0][:3] == ("SS280", 18.64, 21.4), due
+
+
+def ordine(coda, n="1/2026/XX"):
+    return {"ID": n, "NUMERO_ORDINANZA": n, "RIEPILOGO": "L'Ordinanza sarà applicata alla tratta SS 1 AURELIA dal km 1+000 al km 2+000 su tutte le corsie , attuando i seguenti provvedimenti: " + coda}
+
+
+class Finta:
+    """Le pagine della rete, già scritte."""
+    da = "finta"
+
+    def __init__(self, **p): self.p = p
+    def __call__(self, nome, url, *form):
+        if nome not in self.p: raise raccogli.Illeggibile(nome)
+        return self.p[nome]
+
+
+def anas_di(*code):
+    o = [ordine(c, f"{i}/2026/XX") for i, c in enumerate(code)]
+    pag = lambda r: json.dumps({"esito": True, "tot_pagine": 1, "results": r}).encode()
+    return raccogli.anas(Finta(**{"it-anas-T1.json": pag(o), "it-anas-E1.json": pag([])}))[0]
+
+
+def prova_anas_divieti():
+    r = anas_di("divieto di transito a partire dal 24/12/2026 dalle ore 20:00 Interesserà: tutti veicoli aventi massa superiore a 26t")
+    assert len(r) == 1 and r[0]["t"] == 26 and r[0]["tipo"] == "massa" and r[0]["dal"] == "2026-12-24" and "fino" not in r[0], r
+    # la strada chiusa a tutti tranne ai camion non è un divieto per loro, e la chiusura a tutti non è cosa nostra
+    assert anas_di("divieto di transito a partire dal 01/01/2026 Interesserà: tutti gli utenti tranne tutti veicoli aventi massa superiore a 7.5t",
+                   "divieto di transito a partire dal 01/01/2026 Interesserà: tutti gli utenti",
+                   "divieto di sorpasso a partire dal 01/01/2026 Interesserà: tutti veicoli aventi massa superiore a 7.5t") == []
+    r = anas_di("divieto di transito a partire dal 01/01/2026 fino al 30/04/2027 nella fascia oraria dalle 19:30 alle 05:30 Interesserà: tutti veicoli che trasportano merci con massa autorizzata a pieno carico superiore a 7,5t")
+    assert r[0]["orari"] == "19:30-05:30" and r[0]["fino"] == "2027-04-30" and r[0]["solo_camion"], r
+    r = anas_di("divieto di transito a partire dal 22/11/2026 Interesserà: tutti veicoli ed ai complessi di veicoli di lunghezza superiore a 13m tutti gli autoveicoli veicoli aventi altezza superiore a 3,20m")
+    assert {(x["tipo"], x["m"]) for x in r} == {("lunghezza", 13), ("altezza", 3.2)}, r
+    # i soli trasporti eccezionali non sono il camion normale
+    assert anas_di("divieto di transito a partire dal 01/01/2026 Interesserà: tutti veicoli eccezionali e trasporti in condizioni di eccezionalità aventi massa superiore a 33t") == []
+
+
+def prova_romania():
+    base = ["7", "DN", "1", "481", "+", "800", "-", "500", "+", "100", "Cluj-Napoca - Gilau", "Cluj", "altele", "masa totala", "", "7.5", "", "", ""]
+    r, s = raccogli.romania_elenco([base], "x", 15)
+    assert len(r) == 1 and r[0]["strada"] == "DN1" and r[0]["km"] == [481.8, 500.1] and r[0]["t"] == 7.5 and r[0]["eccetto"] == "non detto", r
+    ponte = ["8", "DN", "15D", "65", "+", "702", "", "", "", "", "Poienari", "Neamt", "degradari pod", "masa totala", "", "10", "", "", ""]
+    r, s = raccogli.romania_elenco([ponte], "x", 15)
+    assert r[0]["km"] == [65.702, 65.702] and "eccetto" not in r[0] or r[0]["eccetto"] is None, r
+    storta = base[:12] + ["masa totala", "", "7.5", "", "", "", ""]        # una cella in meno: tutto spostato di uno
+    r, s = raccogli.romania_elenco([storta], "x", 15); assert r and r[0]["t"] == 7.5, (r, s)
+    r, s = raccogli.romania_elenco([base[:15] + ["", "", "", ""]], "x", 15); assert not r and len(s) == 1      # senza peso non si indovina
+    m = [["DN", "1F", "0", "16.1", "CLUJ", "INT DN1F-DN1J", "CJ", "8"], ["DN", "2", "0", "5", "A", "B", "CJ", "8"], ["DN", "3", "0", "5", "A", "B", "CJ", "40"]]
+    r = raccogli.romania_masse(m, [{"strada": "DN2", "tipo": "massa", "t": 7.5, "km": [1, 2]}])
+    assert [(x["strada"], x["t"]) for x in r] == [("DN1F", 7.5)], r
+
+
+def prova_unisci():
+    prima = {"fonti": {"a": {"letto": "ieri"}}, "divieti": [{"id": f"a:{i}", "fonte": "a"} for i in range(10)]}
+    d, n = raccogli.unisci("p", {"a": raccogli.Illeggibile("giù")}, prima, "oggi")
+    assert len(d["divieti"]) == 10 and d["fonti"]["a"]["letto"] == "ieri" and "AVVISO" in n[0], (d, n)
+    d, n = raccogli.unisci("p", {"a": ([{"id": "a:0", "fonte": "a"}], [])}, prima, "oggi")
+    assert len(d["divieti"]) == 10 and "AVVISO" in n[0]                               # dimezzato: non si crede
+    d, n = raccogli.unisci("p", {"a": ([{"id": f"a:{i}", "fonte": "a"} for i in range(1, 11)], [])}, prima, "oggi")
+    assert {r["id"] for r in d["divieti"]} == {f"a:{i}" for i in range(1, 11)} and "1 nuovi, 1 tolti" in n[0], n
+
+
+# ---------------------------------------------------------------- righello ed etichette
+
+def via(id, nodi, **tag): return colloca.Via(id, [n for n, _ in nodi], [p for _, p in nodi], {"highway": "primary", **{k.replace("__", ":"): v for k, v in tag.items()}})
+
+
+def prova_righello():
+    # 10 km verso nord, un nodo ogni 100 m, con un buco in mezzo (la strada perde il numero in città)
+    n = [(i, (24.0, 46.0 + i * 100 * M)) for i in range(101)]
+    g = colloca.Righello([via(1, n[:45], ref="DN1"), via(2, n[50:], ref="DN1")])
+    vicino(g.lunga, 10000, 5)
+    s = lambda m: g.dove((24.0, 46.0 + m * M), 5)
+    assert g.tara([(s(1000), 101, 80, 1), (s(3000), 103, 80, 1), (s(9000), 109, 80, 1), (s(4000), 250, 80, 1)])        # una pietra sbagliata
+    assert len(g.buoni) == 3, g.buoni
+    for km in (100.2, 102, 107.3, 109.9): vicino(g.metro(km)[0], s((km - 100) * 1000), 30)
+    assert not g.tara([(s(1000), 101, 80, 1)]) and not g.tara([(s(1000), 101, 80, 1), (s(3000), 180, 80, 1)])
+    # i soli due capi, che tornano nei due versi, non bastano a dire da che parte si comincia
+    assert not g.tara([(0, 0, 400, .8), (0, 10, 400, .8), (g.lunga, 0, 400, .8), (g.lunga, 10, 400, .8)])
+    assert g.tara([(0, 0, 400, 1.2), (0, 10, 400, .8), (g.lunga, 0, 400, .8), (g.lunga, 10, 400, 1.2)])
+
+
+def prova_etichette():
+    e = colloca.etichette; r = lambda **k: {"tipo": "massa", "t": 7.5, "eccetto": None, "verso": 0, **k}
+    assert e({}, r(), 0) == {"maxweight": "7.5"}
+    assert e({}, r(eccetto="destinazione"), 0) == {"maxweight": "7.5", "maxweight:conditional": "none @ destination"}
+    assert e({"maxweight": "3.5"}, r(), 0) == {} and e({"maxweight": "20"}, r(), 0) == {"maxweight": "7.5"}
+    assert e({"hgv": "no"}, r(), 0) == {}
+    assert e({}, r(solo_camion=True, eccetto="destinazione"), 0) == {"maxweightrating:hgv": "7.5", "maxweightrating:hgv:conditional": "none @ destination"}
+    assert "maxweightrating:hgv:backward" in e({}, r(), -1)
+    assert e({}, r(orari="22:00-05:00"), 0) == {"hgv:conditional": "no @ (22:00-05:00)"}
+    assert e({}, {"tipo": "altezza", "m": 3.2, "eccetto": None}, 0) == {"maxheight": "3.2"}
+    assert e({}, {"tipo": "lunghezza", "m": 12.0, "eccetto": "autorizzati"}, 0) == {}
+    assert e({}, {"tipo": "camion", "eccetto": None}, 0) == {"hgv": "no"}
+
+
+# ---------------------------------------------------------------- il giro completo
+
+def prova_giro():
+    import osmium
+    q = tempfile.mkdtemp(); mappa, punti, fuori, elenco, rap = (os.path.join(q, n) for n in ("m.osm.pbf", "p.osm.pbf", "f.osm.pbf", "d.json", "r.tsv"))
+    N = lambda i, lon, lat, **t: osmium.osm.mutable.Node(id=i, location=(lon, lat), tags=t, version=1)
+    W = lambda i, n, **t: osmium.osm.mutable.Way(id=i, nodes=n, tags={k.replace("__", ":"): v for k, v in t.items()}, version=1)
+    with osmium.SimpleWriter(mappa) as w, osmium.SimpleWriter(punti) as p:
+        for i in range(51): w.add_node(N(1 + i, 24.0, 46.0 + i * 100 * M))                          # DN7: 5 km verso nord
+        for i in range(51): w.add_node(N(101 + i, 24.0003, 46.0 + i * 100 * M))                     # una strada comunale a 23 m
+        for i in range(21): w.add_node(N(201 + i, 24.1, 46.0 + i * 100 * M)); w.add_node(N(301 + i, 24.1002, 46.0 + i * 100 * M))       # due carreggiate a 15 m
+        w.add_way(W(1, list(range(1, 31)), highway="primary", ref="DN7", name="Lunga")); w.add_way(W(2, [30, 31], highway="primary", ref="DN7", bridge="yes"))
+        w.add_way(W(3, list(range(31, 52)), highway="primary", ref="DN7", maxweight="3.5")); w.add_way(W(4, list(range(101, 152)), highway="residential"))
+        w.add_way(W(5, list(range(201, 222)), highway="trunk", ref="S8", oneway="yes")); w.add_way(W(6, list(range(321, 300, -1)), highway="trunk", ref="S8", oneway="yes"))
+        w.add_relation(osmium.osm.mutable.Relation(id=1, members=[("w", 1, "from"), ("n", 30, "via"), ("w", 2, "to")], tags={"type": "restriction", "restriction": "no_u_turn"}, version=1))
+        for i, m in enumerate((500, 1500, 4500)): p.add_node(N(900 + i, 24.0001, 46.0 + m * M, highway="milestone", distance=str(10 + m / 1000)))
+    D = lambda i, **k: {"id": f"x:{i}", "fonte": "x", "verso": 0, "tipo": "massa", "eccetto": None, **k}
+    linea = [[24.1, 46.0 + 300 * M], [24.1, 46.0 + 1200 * M]]
+    json.dump({"divieti": [D("tratto", strada="DN7", km=[11.0, 12.0], t=7.5, eccetto="non detto"), D("ponte", strada="DN7", km=[12.96, 12.96], t=10), D("più alto", strada="DN7", km=[13.5, 14.0], t=12),
+                           D("due carreggiate", strada="S8", linee=[linea], t=7.5), D("finisce presto", strada="DN7", km=[10.2, 10.6], t=5, fino="2000-01-01"), D("altrove", strada="DN99", km=[1, 2], t=5)]}, open(elenco, "w"))
+    colloca.principale(mappa, punti, elenco, fuori, rap)
+    ww, rel = {}, 0
+    for o in osmium.FileProcessor(fuori):
+        if o.is_way(): ww.setdefault(o.id, []).append(([n.ref for n in o.nodes], {t.k: t.v for t in o.tags}))
+        if o.is_relation(): rel += 1
+    assert rel == 1 and set(ww) == {1, 2, 3, 4, 5, 6}
+    # la strada divisa in tre pezzi con lo stesso numero, che si toccano, e il nome resta
+    assert [n for n, _ in ww[1]] == [list(range(1, 12)), list(range(11, 22)), list(range(21, 31))], ww[1]
+    assert [t.get("maxweight") for _, t in ww[1]] == [None, "7.5", None] and ww[1][1][1]["maxweight:conditional"] == "none @ destination" and all(t["name"] == "Lunga" for _, t in ww[1])
+    assert ww[2][0][1]["maxweight"] == "10" and "maxweight:conditional" not in ww[2][0][1]              # il ponte vicino, non i metri attorno
+    assert len(ww[3]) == 1 and ww[3][0][1]["maxweight"] == "3.5"                                        # la mappa era già più stretta
+    assert len(ww[4]) == 1 and "maxweight" not in ww[4][0][1]                                           # la comunale accanto non c'entra
+    for i in (5, 6): assert [t.get("maxweight") for _, t in ww[i]] == [None, "7.5", None], (i, ww[i])     # tutte e due le carreggiate
+    esiti = {l.split("\t")[1]: l.split("\t")[0] for l in open(rap, encoding="utf8").read().splitlines()[1:]}
+    assert esiti["x:altrove"] == "non collocato" and "x:finisce presto" not in esiti and esiti["x:tratto"] == "collocato", esiti
+
+
+if __name__ == "__main__":
+    male = 0
+    for n, f in list(globals().items()):
+        if n.startswith("prova_"):
+            try: f(); print("bene ", n[6:])
+            except Exception as e: male += 1; print("MALE ", n[6:], type(e).__name__, e)
+    sys.exit(bool(male))
