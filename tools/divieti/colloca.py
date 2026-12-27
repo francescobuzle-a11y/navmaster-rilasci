@@ -271,6 +271,7 @@ class Rete:
 def etichette(tag, r, verso):
     """Le etichette OSM del divieto da aggiungere; {} se la mappa ha già altrettanto o di più. verso: 0, 1, -1 nella via."""
     t, dest = r.get("t"), r["eccetto"] in ("destinazione", "non detto")
+    if r.get("_verifica"): return {}
     if r["tipo"] in MISURE:
         # il motore non conosce le deroghe sulle misure, né gli orari: chi ne ha resta fuori, invece di chiudere a tutti
         if r["eccetto"] or r.get("orari") or verso: return {}
@@ -279,6 +280,7 @@ def etichette(tag, r, verso):
     if r.get("orari"):
         return {} if "hgv:conditional" in tag else {"hgv:conditional": f"no @ ({r['orari']})"}
     if r["tipo"] == "asse":
+        if r["eccetto"] or verso: return {}                         # come per le misure: nel motore il peso per asse non ha deroghe
         v = tonnellate(tag.get("maxaxleload")); return {} if v and v <= t else {"maxaxleload": f"{t:g}"}
     if t is None or r["tipo"] == "camion" and t <= 3.5:            # «vietato ai camion sopra 25 t» è un limite di peso dei soli camion
         if tag.get("hgv") in ("no", "destination", "delivery", "private"): return {}
@@ -509,6 +511,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             e = etichette({**v.tag, **v.coperti.get(i, {})}, r, verso)
             if e: v.coperti.setdefault(i, {}).update(e); nuovo += l
         esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
+        if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r["tipo"] in cartelli.DURI and (r["eccetto"] or r["verso"])): esito = "da verificare"
         r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
         righe.append((r, esito, m_tot, nuovo, max(det, key=det.get) if det else "", (r["linee"][0][0], r["linee"][-1][-1])))
     if fuori: scrivi(pbf, fuori, {v.id: v for v in vie if v.coperti})

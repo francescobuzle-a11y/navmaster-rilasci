@@ -19,6 +19,16 @@ def rotta(a, b):
 def scarto(a, b): return abs((a - b + 180) % 360 - 180)
 
 
+def corta(linea, m):
+    """I primi m metri della linea."""
+    out = [linea[0]]
+    for a, b in zip(linea, linea[1:]):
+        d = geo.metri(a, b)
+        if d >= m: return out + [(a[0] + (b[0] - a[0]) * m / d, a[1] + (b[1] - a[1]) * m / d)]
+        out.append(b); m -= d
+    return out
+
+
 class Incroci:
     """La rete delle strade come si percorre: da ogni nodo, i tratti che ne partono."""
 
@@ -46,7 +56,11 @@ class Incroci:
         m = min(scelte, key=lambda x: x[:4]); return (m[4], m[2], m[3]), incrocio
 
 
-NUMERATA = re.compile(r"[ANRBE]\d+[A-Z]?|\d{3}")
+NUMERATA = re.compile(r"[ANRBE]\d+[A-Z]?|\d{3,4}")
+GRANDI = ("motorway", "trunk", "primary")
+# il motore questi li applica senza deroghe: un cartello attaccato alla strada sbagliata la chiuderebbe a tutti. Su una
+# strada grande, da soli, non bastano: vanno fra quelli da verificare (E16 a Stalheim: i «10 m» sono della strada vecchia)
+DURI = ("altezza", "lunghezza", "larghezza", "asse")
 
 
 def aggancia(r, griglia, sigla):
@@ -90,13 +104,17 @@ def stende(divieti, rete, sigla):
     for r in segni:
         ag = r.pop("_ag")
         if not ag: r["linee"] = []; continue
-        v, i, t, versi = ag; giri = [(cammina(r, v, i, t, w), w) for w in versi]; coppie = [g for g in giri if g[0][1]]
+        v, i, t, versi = ag; r["_verifica"] = r["tipo"] in DURI and v.classe in GRANDI; giri = [(cammina(r, v, i, t, w), w) for w in versi]; coppie = [g for g in giri if g[0][1]]
         if coppie:
             linea = min(coppie, key=lambda g: geo.lunga(g[0][0]))[0][0]; r["verso"] = 0; r["_segno"] = "coppia"
             if r["eccetto"] is None and r["tipo"] in ("massa", "camion") and (r["tipo"] == "camion" or geo.lunga(linea) > 300): r["eccetto"] = "non detto"
             r["linee"] = [linea]; continue
         r["_segno"] = "solo"; r["eccetto"] = r["eccetto"] or ("non detto" if r["tipo"] in ("massa", "camion") else None)
+        if r["tipo"] == "altezza":
+            # l'ostacolo è lì davanti e ferma chi passa nei due versi; chi consegna prima o dopo ci arriva lo stesso
+            r["linee"] = [corta(giri[0][0][0], 40)]; r["verso"] = 0; continue
         if len(giri) == 1: r["linee"] = [giri[0][0][0]]; r["verso"] = 1; continue
+        if r["tipo"] in DURI: r["linee"] = [giri[0][0][0]]; r["verso"] = 0; r["_verifica"] = True; continue
         # non si sa da che parte guarda: chi sta vicino a un incrocio parla della strada che se ne allontana
         (a, _), (b, _) = giri; r["verso"] = 0
         r["linee"] = [b[0]] if a[2] < 40 <= b[2] else [a[0]] if b[2] < 40 <= a[2] else [a[0], b[0]]

@@ -131,6 +131,18 @@ def prova_cartelli():
     e = seg(385, 0, t=5.5); cartelli.stende([e], colloca.Rete(vie), colloca.sigla); assert geo.lunga(e["linee"][0]) > 100, e
 
 
+    # un'altezza da sola vale nel punto, nei due versi; su una strada grande, o una lunghezza in un verso solo, non chiude
+    h = {"id": "h", "fonte": "x", "punto": [9.00005, 46.0 + 100 * M], "rotta": 0, "tipo": "altezza", "m": 3.5, "eccetto": None, "verso": 0}
+    for classe, tipo, verso, metri, chiude in (("tertiary", "altezza", 0, 40, True), ("primary", "altezza", 0, 40, False), ("tertiary", "lunghezza", 1, 300, False)):
+        k = [colloca.Via(v.id, v.nodi, v.punti, {**v.tag, "highway": classe}) for v in vie]; f = {**h, "tipo": tipo}
+        cartelli.stende([f], colloca.Rete(k), colloca.sigla); assert f["verso"] == verso, f; vicino(geo.lunga(f["linee"][0]), metri, 5)
+        assert bool(colloca.etichette({}, f, f["verso"])) == chiude, (classe, tipo)
+    # la E16 a Stalheim: due cartelli «10 m» ai capi della strada vecchia non chiudono la statale
+    k = [colloca.Via(v.id, v.nodi, v.punti, {**v.tag, "highway": "trunk"}) for v in vie]
+    f = [{**h, "tipo": "lunghezza", "m": 10.0, "rotta": None}, {**h, "id": "g", "tipo": "lunghezza", "m": 10.0, "rotta": None, "punto": [9.00005, 46.0 + 250 * M]}]
+    cartelli.stende(f, colloca.Rete(k), colloca.sigla); assert not any(colloca.etichette({}, x, x["verso"]) for x in f), f
+
+
 def prova_aperti():
     assert aperti.cifra("+3.,5t") == 3.0 or aperti.cifra("3,5t") == 3.5; assert aperti.cifra("Onleesbaar") is None
     assert aperti.limite("massa", 44) is None and aperti.limite("altezza", 4.5) is None and aperti.limite("asse", 8) == {"tipo": "asse", "t": 8}
@@ -159,6 +171,8 @@ def prova_aperti():
 
 
 def prova_etichette():
+    a = {"tipo": "asse", "t": 8, "eccetto": None, "verso": 0}
+    assert colloca.etichette({}, a, 0) == {"maxaxleload": "8"} and colloca.etichette({}, {**a, "eccetto": "non detto"}, 0) == {}
     c = {"tipo": "camion", "eccetto": "non detto", "verso": 0}
     assert colloca.etichette({}, {**c, "t": 3.5}, 0) == {"hgv": "destination"}
     assert colloca.etichette({}, {**c, "t": 25}, 0) == {"maxweightrating:hgv": "25", "maxweightrating:hgv:conditional": "none @ destination"}

@@ -30,7 +30,7 @@ def limite(tipo, v):
 
 
 def eccezione(lim, linee, detto=None):
-    if detto or lim["tipo"] in MISURA or lim["tipo"] == "asse": return detto
+    if detto or lim["tipo"] in MISURA: return detto
     return "non detto" if lim["tipo"] == "camion" or lunga(linee) > LUNGO_M else None
 
 
@@ -198,10 +198,12 @@ def wkt(s, gira=True):
 
 
 def nvdb(leggi, tipo, filtro):
-    url = NVDB + f"{tipo}?antall=1000&inkluder=egenskaper,geometri&srid=4326&egenskap=" + filtro.replace(" ", "%20"); n = 0; visti = set()
+    url = NVDB + f"{tipo}?antall=1000&inkluder=egenskaper,geometri{',lokasjon' * (tipo == 96)}&srid=4326&egenskap=" + filtro.replace(" ", "%20"); n = 0; visti = set()
     while url and url not in visti:
         visti.add(url); d = json.loads(leggi(f"no-{tipo}-{n}.json", url)); n += 1
-        for o in d["objekter"]: yield o["id"], {e["id"]: e.get("verdi") for e in o.get("egenskaper", [])}, wkt((o.get("geometri") or {}).get("wkt"))
+        for o in d["objekter"]:
+            dove = [x.get("kortform", "").split(" ")[0] for x in (o.get("lokasjon") or {}).get("vegsystemreferanser", [])]
+            yield o["id"], {**{e["id"]: e.get("verdi") for e in o.get("egenskaper", [])}, "strada": dove[0] if dove else ""}, wkt((o.get("geometri") or {}).get("wkt"))
         url = (d["metadata"].get("neste") or {}).get("href") if d["metadata"].get("returnert") else None
 
 
@@ -214,7 +216,7 @@ def norvegia(leggi):
         m = cifra(str(e.get(13253) or "")) if e.get(10913) == "Spesiell begrensning" else cifra(str(e.get(10913) or ""))
         l = [x for x in l if len(x) > 1]
         for lim in (limite("massa", t), limite("asse", asse), limite("lunghezza", m)):
-            if l and lim: rr.append(riga("no-classe", f"{i}-{lim['tipo']}", linee=l, eccetto=eccezione(lim, l), testo=e.get(10919), **lim))
+            if l and lim: rr.append(riga("no-classe", f"{i}-{lim['tipo']}", linee=l, eccetto=None if lim["tipo"] == "lunghezza" else "non detto", testo=e.get(10919), **lim))      # spezzate a ogni incrocio: corto non vuol dire ponte
     out["no-classe"] = (rr, []); rr = []
     for i, e, l in nvdb(leggi, 856, "egenskap(9794)=19660 OR egenskap(9794)=19661"):
         l = [x for x in l if len(x) > 1]; h = [e.get(k) for k in (12930, 12931)]
@@ -226,8 +228,9 @@ def norvegia(leggi):
     for i, e, l in nvdb(leggi, 96, "egenskap(5530)=7654 OR egenskap(5530)=7660 OR egenskap(5530)=7661 OR egenskap(5530)=7662 OR egenskap(5530)=7663"):
         c = (e.get(5530) or "")[:5]; tipo = {"306.5": "camion", "314 -": "altezza", "316 -": "lunghezza"}.get(c, "massa"); v = 3.5 if tipo == "camion" else cifra(str(e.get(1910) or ""))
         if v is None or not l: ss.append(f"{i} {c} {e.get(1910)!r}"); continue
-        lim = limite(tipo, v)
-        if lim: rr.append(riga("no-cartelli", str(i), punto=l[0][0], eccetto=None, solo_camion=c == "318.2", testo=str(e.get(1910) or "")[:60], **lim))
+        # EV16, RV13, FV5402: europee, statali e provinciali col numero; KV, PV, SV: comunali, private e forestali, che un numero non l'hanno
+        lim = limite(tipo, v); n = re.fullmatch(r"([ERFKPS])V(\d+)", e["strada"]); grande = n and n[1] in "ERF"
+        if lim: rr.append(riga("no-cartelli", str(i), punto=l[0][0], strada=("E" if n[1] == "E" else "") + n[2] if grande else None, minore=bool(n) and not grande, eccetto=None, solo_camion=c == "318.2", testo=str(e.get(1910) or "")[:60], **lim))
     out["no-cartelli"] = (rr, ss); return out
 
 
