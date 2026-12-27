@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
           sparse-checkout: tools/votes
@@ -38,7 +38,7 @@ jobs:
         run: |
           gh release view voti-autovelox >/dev/null 2>&1 || gh release create voti-autovelox --latest=false \
             --title "Voti autovelox" \
-            --notes "Risposte degli autisti NavMaster sugli autovelox fissi (c'era / non c'era), raccolte da ntfy ogni 4 ore. Nessun nome: il punto, la risposta e una sigla casuale del tablet."
+            --notes "Risposte degli autisti NavTud sugli autovelox fissi (c'era / non c'era), raccolte da ntfy ogni 4 ore. Nessun nome: il punto, la risposta e una sigla casuale del tablet."
           gh release download voti-autovelox -p voti.json -O old.json 2>/dev/null || echo '{"votes":[]}' > old.json
           python3 tools/votes/collect_votes.py old.json voti.json
           gh release upload voti-autovelox voti.json --clobber

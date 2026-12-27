@@ -5,7 +5,7 @@
 # the vehicle (app/src/main/java/.../routing/NmEngine.kt). The graph holds both profiles
 # (driving-hgv, driving-car), their Contraction Hierarchies, the "core" for the requests with
 # restrictions and its landmarks, and the guidance data (speed limits, lanes, signs, tolls).
-name: Grafo motore NavMaster
+name: Grafo motore NavTud
 
 on:
   workflow_dispatch:
@@ -39,7 +39,7 @@ env:
   GH_REPO: ${{ github.repository }}
   GEOFABRIK: https://download.geofabrik.de/europe
   TEST_BBOX: "12.30,43.85,12.72,44.12"
-  ENGINE_REPO: francescobuzle-a11y/navmaster-engine
+  ENGINE_REPO: francescobuzle-a11y/navtud-engine
   # the roads a vehicle can drive on (the engine's profiles decide the rest)
   VEHICLE_ROADS: motorway,motorway_link,trunk,trunk_link,primary,primary_link,secondary,secondary_link,tertiary,tertiary_link,unclassified,residential,living_street,service,road,track,busway
 
@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
       - id: p
@@ -81,7 +81,7 @@ jobs:
           df -h / /mnt; free -g
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
       - name: Motore (navmaster-engine)
@@ -218,7 +218,7 @@ jobs:
           TAG="dati-${{ matrix.region }}"
           R="${{ github.repository }}"
           if ! gh release view "$TAG" -R "$R" >/dev/null 2>&1; then
-            gh release create "$TAG" -R "$R" --title "Dati offline ${{ matrix.region }}" --notes "Grafo del motore NavMaster. Dati © OpenStreetMap contributors (ODbL)." --latest=false
+            gh release create "$TAG" -R "$R" --title "Dati offline ${{ matrix.region }}" --notes "Grafo del motore NavTud. Dati © OpenStreetMap contributors (ODbL)." --latest=false
           fi
           # the manifest of the country; when it is missing (a publication cut off by an error of
           # GitHub), it is made again from the files of the release, downloaded and checked here

@@ -39,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
       - id: m
@@ -73,7 +73,7 @@ jobs:
           df -h / /mnt
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
       - name: Estratto OSM
@@ -214,7 +214,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
       - uses: actions/download-artifact@v4

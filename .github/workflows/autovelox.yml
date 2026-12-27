@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
           sparse-checkout: data
@@ -73,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
           sparse-checkout: data

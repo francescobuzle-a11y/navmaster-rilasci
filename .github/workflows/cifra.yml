@@ -4,7 +4,7 @@
 # La chiave madre è il segreto DATA_MASTER_KEY (la stessa del server licenze: impronta 80a9bd18a6ae).
 # Il codice (data/cifra_pacchetto.py) viene dal repository privato navmaster (deploy key APP_DEPLOY_KEY).
 #
-# Parte da solo alla fine di ogni «Grafo motore NavMaster» e «Dati offline» e cifra solo ciò che è
+# Parte da solo alla fine di ogni «Grafo motore NavTud» e «Dati offline» e cifra solo ciò che è
 # cambiato: un file cifrato resta finché i pezzi in chiaro da cui viene (campo src) sono gli stessi.
 # Finché un pacchetto non è ricifrato i tablet ricevono la versione cifrata precedente, intera e
 # coerente. I pezzi cifrati sostituiti restano fino alla cifratura successiva (un tablet che li sta
@@ -22,7 +22,7 @@ on:
         description: "Ramo del codice dell'app con data/cifra_pacchetto.py"
         default: "main"
   workflow_run:
-    workflows: ["Grafo motore NavMaster", "Dati offline"]
+    workflows: ["Grafo motore NavTud", "Dati offline"]
     types: [completed]
 
 permissions:
@@ -111,7 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: ${{ inputs.app_ref || 'main' }}
           sparse-checkout: data

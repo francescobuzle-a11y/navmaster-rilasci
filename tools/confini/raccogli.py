@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lo stato dei confini, letto dalle fonti ufficiali, nel file che l'app NaviTude scarica (stato-valichi.json).
+"""Lo stato dei confini, letto dalle fonti ufficiali, nel file che l'app NavTud scarica (stato-valichi.json).
 
 Regole, in ordine d'importanza:
 - «chiuso» solo se una fonte ufficiale lo scrive. Una pagina che non risponde, o che non si capisce, non chiude e non

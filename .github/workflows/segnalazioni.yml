@@ -28,7 +28,7 @@ defaults:
 
 env:
   GH_REPO: ${{ github.repository }}
-  ENGINE_REPO: francescobuzle-a11y/navmaster-engine
+  ENGINE_REPO: francescobuzle-a11y/navtud-engine
   # the same roads as grafo-nm.yml
   VEHICLE_ROADS: motorway,motorway_link,trunk,trunk_link,primary,primary_link,secondary,secondary_link,tertiary,tertiary_link,unclassified,residential,living_street,service,road,track,busway
 
@@ -40,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
       - id: p
@@ -70,7 +70,7 @@ jobs:
           sudo mkdir -p /mnt/w && sudo chown $USER /mnt/w
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
       - name: Motore (navmaster-engine)

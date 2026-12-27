@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: main
       - name: Raccogli i manifesti pubblicati
@@ -42,5 +42,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view dati-catalogo >/dev/null 2>&1 || gh release create dati-catalogo --title "Catalogo Paesi" \
-            --notes "Elenco dei Paesi scaricabili nell'app NavMaster." --latest=false
+            --notes "Elenco dei Paesi scaricabili nell'app NavTud." --latest=false
           gh release upload dati-catalogo catalog.json --clobber

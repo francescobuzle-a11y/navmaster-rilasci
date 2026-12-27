@@ -1,4 +1,4 @@
-# Builds the NavMaster APK, publishes it as a release (app-N) and runs it on an Android
+# Builds the NavTud APK, publishes it as a release (app-N) and runs it on an Android
 # emulator with the small offline test package, adding the screenshots to the release.
 name: App Android
 
@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: ${{ inputs.app_ref || 'main' }}
       - name: Numero della build
@@ -71,7 +71,7 @@ jobs:
       - name: Motore (navmaster-engine)
         uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster-engine
+          repository: francescobuzle-a11y/navtud-engine
           ref: main
           path: engine
       - name: Motore, prove e jar per l'app
@@ -114,9 +114,9 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: app-${{ env.N }}
-          name: NaviTude ${{ env.N }}
+          name: NavTud ${{ env.N }}
           body: |
-            App NaviTude (MapLibre + motore NaviTude con la logica di openrouteservice + Ferrostar). Installa l'APK sul tablet.
+            App NavTud (MapLibre + motore NavTud con la logica di openrouteservice + Ferrostar). Installa l'APK sul tablet.
             Commit di navmaster: ${{ env.APP_SHA }}
           files: out/*.apk
           make_latest: true
@@ -164,7 +164,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: francescobuzle-a11y/navmaster
+          repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
           ref: ${{ inputs.app_ref || 'main' }}
       - name: Numero della build

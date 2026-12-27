@@ -23,7 +23,7 @@ on:
         default: ""
 
 env:
-  ENGINE_REPO: francescobuzle-a11y/navmaster-engine
+  ENGINE_REPO: francescobuzle-a11y/navtud-engine
 
 jobs:
   paese:

@@ -24,7 +24,7 @@ import urllib.request
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-RELEASES = "https://github.com/francescobuzle-a11y/navmaster-rilasci/releases/download"
+RELEASES = "https://github.com/francescobuzle-a11y/navtud-rilasci/releases/download"
 MAGIC = b"NMENC1"
 
 
