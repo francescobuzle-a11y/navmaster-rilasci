@@ -251,6 +251,9 @@ def anas_strade(testo):
     return out
 
 
+SOLO_NEVE = re.compile(r"(?:in caso di|in presenza di|durante|con) (?:[a-z]+ ){0,3}(?:nev[ei]\b|nevos|nevicat|ghiacci|strad[ae] ghiacciat)|solo con (?:neve|ghiaccio)")
+
+
 def anas(leggi):
     ordini = []
     for lim in "TE":
@@ -263,6 +266,9 @@ def anas(leggi):
             if not getattr(leggi, "da", None): time.sleep(1)
     out, scarti = [], []
     for o in {x["ID"]: x for x in ordini}.values():
+        oggetto = piatto(pulito(o.get("OGGETTO") or ""))
+        # «trova applicazione in caso di neve o di strada ghiacciata»: d'estate, e d'inverno col sereno, si passa (SS650 Trignina, SS16, SS17, 28/12/2026)
+        if piatto(o.get("CAUSA_DETT") or "") == "neve" or SOLO_NEVE.search(oggetto): scarti.append(f"{o['NUMERO_ORDINANZA']}: vale solo con la neve o il ghiaccio"); continue
         for pezzo in re.split(r"L'Ordinanza sarà applicata all[ae] seguent[ei] tratt[ae]:?|L'Ordinanza sarà applicata alla tratta", pulito(o["RIEPILOGO"]))[1:]:
             testa, _, coda = pezzo.partition("attuando i seguenti provvedimenti")
             pp = piatto(coda)
@@ -285,6 +291,7 @@ def anas(leggi):
             ore = re.search(r"fascia oraria dalle (\d\d:\d\d) alle (\d\d:\d\d)", coda)
             ecc = "destinazione" if re.search(r"(?:tranne|esclus|eccett|derog|ammess)[^.]{0,120}(?:resident|frontist|carico e scarico|destinat|diretti)", pp + piatto(testa)) else \
                   "autorizzati" if re.search(r"(?:tranne|eccett|esclus)[^.]{0,60}autorizzat", pp + piatto(testa)) else None
+            if not ecc and re.search(r"(?:non riguarda|esclus|eccezione|eccett|tranne)[^.]{0,80}(?:carico e scarico|resident|frontist|destinat|dirett[ie] )", oggetto): ecc = "destinazione"
             tr = anas_strade(testa)
             if not tr: scarti.append(f"{o['NUMERO_ORDINANZA']}: tratto non letto: {testa[:110]}")
             for (s, a, b, v), (tipo, quanto) in ((x, y) for x in tr for y in limiti):

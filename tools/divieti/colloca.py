@@ -363,7 +363,11 @@ def etichette(tag, r, verso):
         if tag.get("hgv") in ("no", "destination", "delivery", "private"): return {}
         return {"hgv": "destination" if dest or verso else "no"}
     if tag.get("hgv") == "no" and "hgv:conditional" not in tag: return {}
-    if r.get("solo_camion") or r["tipo"] == "camion" or verso:
+    # il limite dei soli camion senza deroga nel motore ferma ogni camion, anche il 7 t sotto un «32 t» (ponte di Kjøkøysund, 28/12/2026): dai 7,5 t in su,
+    # dove auto e camper non arrivano, si scrive come limite di peso di tutti e conta il peso vero
+    pesato = not dest and not verso and t >= 7.5
+    if pesato and any(v and v <= t + .01 for v in (tonnellate(tag.get(k)) for k in ("maxweightrating:hgv", "maxweightrating", "maxweight:hgv"))): return {}
+    if not pesato and (r.get("solo_camion") or r["tipo"] == "camion" or verso):
         base = "maxweightrating:hgv" + ({1: ":forward", -1: ":backward"}.get(verso, ""))
         for k in ("maxweightrating:hgv", "maxweightrating", "maxweight:hgv", "maxweight", base):
             v = tonnellate(tag.get(k))
@@ -378,6 +382,14 @@ def etichette(tag, r, verso):
 MISURE = {"altezza": ("maxheight", "maxheight:physical"), "lunghezza": ("maxlength",), "larghezza": ("maxwidth", "maxwidth:physical")}
 # le misure del camion più grande che l'app conosce: un limite più alto non lo riguarda
 CAMION_M = {"altezza": 4.2, "lunghezza": 18.8, "larghezza": 2.6}
+
+
+def sciolto(tag, r):
+    """La mappa ha già lo stesso limite di peso ma senza la deroga che la fonte ufficiale scrive: chi va a consegnare lì non arriverebbe più
+    (B320 in Austria, 28/12/2026: nessun camion fra Bischofshofen e Liezen). Non sui ponti, dove il limite può essere di portata."""
+    v = tonnellate(tag.get("maxweight"))
+    return r["tipo"] in ("massa", "camion") and r["eccetto"] == "destinazione" and not r.get("orari") and not r.get("_verifica") and bool(v) and abs(v - (r.get("t") or 0)) < .01 \
+        and "maxweight:conditional" not in tag and tag.get("bridge") in (None, "no")
 
 
 def tonnellate(s):
@@ -571,7 +583,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
     for r in divieti:
         if a_km(r):
             g = rig.get(sigla(r["strada"])); r["linee"] = linee_dai_km(r, g, [v for x in (sigla(r["strada"]), *parenti(sigla(r["strada"]))) for v in per.get(x, ())]) if g else []; r["_km"] = True
-    rete = Rete(vie); righe = []; cartelli.stende(divieti, rete, sigla)
+    rete = Rete(vie); righe = []; duri, sciolti = set(), []; cartelli.stende(divieti, rete, sigla)
     confini = dogane(pbf) if any(r.get("fonte") == "kozut" for r in divieti) else []
     for r in divieti:
         if not r["linee"]: righe.append((r, "non collocato", 0, 0, "", "")); continue
@@ -591,10 +603,18 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             if c: r["_corsie"] = c
             e = etichette({**v.tag, **v.coperti.get(i, {})}, q, verso)
             if e: v.coperti.setdefault(i, {}).update(e); nuovo += l
+            if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica"): duri.add((v.id, i))
+            if sciolto(v.tag, q): sciolti.append((v, i))
         esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
         if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r.get("_corsie") == "via" or r["tipo"] in cartelli.DURI and (r["eccetto"] or r["verso"])): esito = "da verificare"
         r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
         righe.append((r, esito, m_tot, nuovo, max(det, key=det.get) if det else "", (r["linee"][0][0], r["linee"][-1][-1])))
+    m = 0.0
+    for v, i in sciolti:
+        c = v.coperti.setdefault(i, {})
+        # un altro divieto ufficiale senza deroga sullo stesso pezzo vince
+        if (v.id, i) not in duri and "maxweight" not in c and "maxweight:conditional" not in c: c["maxweight:conditional"] = "none @ destination"; m += geo.metri(v.punti[i], v.punti[i + 1])
+    if m: print(f"deroga per chi consegna aggiunta a limiti che la mappa aveva già: {m / 1000:.0f} km")
     if fuori: scrivi(pbf, fuori, {v.id: v for v in vie if v.coperti})
     if rapporto:
         with open(rapporto, "w", encoding="utf8") as f:

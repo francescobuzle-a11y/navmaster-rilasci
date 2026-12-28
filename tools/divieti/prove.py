@@ -68,6 +68,13 @@ def prova_anas_divieti():
     # le sole merci pericolose non sono tutti i camion
     assert anas_di("divieto di transito a partire dal 10/12/2026 Interesserà: veicoli che trasportano merci pericolose") == []
     assert [x["tipo"] for x in anas_di("divieto di transito a partire dal 10/12/2026 Interesserà: veicoli che trasportano merci")] == ["camion"]
+    # valida solo con la neve: SS650, SS16 e SS17 in Molise e Abruzzo. L'oggetto dice anche chi può passare lo stesso (SS210)
+    o = ordine("divieto di transito a partire dal 01/01/2026 Interesserà: tutti veicoli che trasportano merci con massa complessiva superiore a 7.5t", "1/2026/XX")
+    leggi = lambda **k: raccogli.anas(Finta(**{f"it-anas-{x}1.json": json.dumps({"esito": True, "tot_pagine": 1, "results": [{**o, **k}] if x == "T" else []}).encode() for x in "TE"}))
+    assert len(leggi()[0]) == 1 and leggi()[0][0]["eccetto"] is None
+    assert leggi(CAUSA_DETT="Neve")[0] == [] and leggi(OGGETTO="Il sopraelencato provvedimento trova applicazione in caso di neve o di strada ghiacciata")[0] == []
+    assert len(leggi(OGGETTO="Divieto sul viadotto Neveri, in caso di cantiere")[0]) == 1
+    assert leggi(OGGETTO="la limitazione non riguarda i veicoli destinati alle operazioni di carico e scarico e diretti nel centro abitato")[0][0]["eccetto"] == "destinazione"
     # i soli trasporti eccezionali non sono il camion normale
     assert anas_di("divieto di transito a partire dal 01/01/2026 Interesserà: tutti veicoli eccezionali e trasporti in condizioni di eccezionalità aventi massa superiore a 33t") == []
 
@@ -279,6 +286,13 @@ def prova_etichette():
     assert e({}, {"tipo": "altezza", "m": 3.2, "eccetto": None}, 0) == {"maxheight": "3.2"}
     assert e({}, {"tipo": "lunghezza", "m": 12.0, "eccetto": "autorizzati"}, 0) == {}
     assert e({}, {"tipo": "camion", "eccetto": None}, 0) == {"hgv": "no"}
+    # il limite dei soli camion dai 7,5 t in su conta sul peso vero: un «32 t» non ferma un 7 t; sotto, dove passano i camper, resta dei camion
+    assert e({}, r(solo_camion=True, t=32), 0) == {"maxweight": "32"} and e({}, {**c, "t": 25, "eccetto": None}, 0) == {"maxweight": "25"}
+    assert e({"maxweightrating:hgv": "26"}, r(solo_camion=True, t=32), 0) == {} and e({}, r(solo_camion=True, t=5), 0) == {"maxweightrating:hgv": "5"}
+    # la mappa ha il limite e non la deroga (B320); non sui ponti, non con un limite diverso, non se la fonte non lo dice
+    f = lambda tag, **k: colloca.sciolto(tag, r(eccetto="destinazione", **k))
+    assert f({"maxweight": "7.5"}) and f({"maxweight": "3.5"}, t=3.5) and not f({"maxweight": "3.5"}) and not f({}) and not f({"maxweight": "7.5", "bridge": "yes"})
+    assert not f({"maxweight": "7.5"}, orari="22:00-05:00") and not colloca.sciolto({"maxweight": "7.5"}, r(eccetto="non detto")) and not f({"maxweight": "7.5", "maxweight:conditional": "none @ delivery"})
 
 
 # ---------------------------------------------------------------- il giro completo
