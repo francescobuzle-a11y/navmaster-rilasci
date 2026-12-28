@@ -124,7 +124,10 @@ jobs:
       - name: Pubblica APK (release app-${{ env.N }})
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/app-release.apk out/NavMaster-${{ env.N }}.apk
+          # NavTud-N.apk: il nome da dare alle persone. NavMaster-N.apk: lo stesso file col nome che
+          # chiedono i tablet (il server delle licenze dà questo, e fino alla 715 accettano solo questo)
+          cp app/build/outputs/apk/release/app-release.apk out/NavTud-${{ env.N }}.apk
+          cp out/NavTud-${{ env.N }}.apk out/NavMaster-${{ env.N }}.apk
           ls -la out
       - uses: softprops/action-gh-release@v2
         with:
