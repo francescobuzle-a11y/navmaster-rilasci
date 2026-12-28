@@ -24,6 +24,8 @@ STRADE = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified
 MINORI = {"service", "track", "living_street"}
 LARGO_STESSA = 40.0     # l'altra carreggiata della stessa strada
 LARGO_GEMELLA = 100.0   # i due sensi unici di una strada nei paesi, sulle due rive di un fiume (DN14 a Sibiu)
+BUCO_M = 200                # metri senza deroga fra due pezzi che l'hanno: è la stessa strada con lo stesso cartello
+CODA_M = 40                 # e in fondo, dove il divieto della mappa comincia un po' prima di quello ufficiale
 SEGUE_M = 100               # metri lungo una strada senza numero che bastano per dire che il divieto è anche suo
 LARGO_LINEA = 25.0      # la linea ufficiale e quella di OSM
 BUCO_KM = 12.0          # una strada che perde il numero dentro una città
@@ -403,6 +405,39 @@ def sciolto(tag, r):
     return e
 
 
+def rammenda(vie, sciolti, duri):
+    """I pezzetti della stessa strada, col divieto della mappa, rimasti senza deroga fra quelli che l'hanno avuta: OSM la spezza in segmenti anche di 2 m, e
+    la linea ufficiale non cade su tutti. Per un divieto non conta, ma una deroga con un buco non fa passare nessuno (B159 a Bischofshofen, 28/12/2026).
+    Si chiudono i buchi fino a BUCO_M fra due pezzi con la deroga, e gli avanzi fino a CODA_M in fondo."""
+    chi = lambda v: v.sigle | ({v.tag["name"]} if v.tag.get("name") else set())
+    fatti, tocca = {(v.id, i) for v, i, *_ in sciolti}, {}
+    for v, i, d, r in sciolti:
+        if (v.id, i) not in duri:
+            for n in (v.nodi[i], v.nodi[i + 1]): tocca.setdefault(n, (v, r))
+    if not tocca: return []
+    nodi = {}
+    for v in vie:
+        if v.tag.get("hgv") != "no" and "maxweight" not in v.tag: continue
+        for i in range(len(v.nodi) - 1):
+            if (v.id, i) not in fatti:
+                for n in (v.nodi[i], v.nodi[i + 1]): nodi.setdefault(n, []).append((v, i))
+    out, visti = [], set()
+    for inizio, (v0, r) in tocca.items():
+        pezzo, capi, coda = {}, {inizio}, [inizio]
+        while coda and sum(x[2] for x in pezzo.values()) <= BUCO_M:
+            for v, i in nodi.get(coda.pop(), ()):
+                if (v.id, i) in pezzo or (v.id, i) in visti or not chi(v) & chi(v0) or not sciolto(v.tag, r): continue
+                pezzo[v.id, i] = (v, i, geo.metri(v.punti[i], v.punti[i + 1]))
+                for n in (v.nodi[i], v.nodi[i + 1]):
+                    if n in tocca: capi.add(n)
+                    elif n not in coda: coda.append(n)
+        lungo = sum(x[2] for x in pezzo.values())
+        if not pezzo or any(k in duri for k in pezzo) or lungo > (BUCO_M if len(capi) > 1 else CODA_M): continue
+        visti |= set(pezzo)
+        for v, i, _ in pezzo.values(): out.append((v, i, sciolto(v.tag, r))); scrivi_eccezioni(v.coperti.setdefault(i, {}), r)
+    return out
+
+
 # chi passa lo stesso, nelle lingue delle fonti: le parole che stanno sotto il cartello
 ECCEZIONI = {
     "carico": r"carico|scarico|laden|lossen|entlad|belad|ladetatig|incarc|descarc|rakod|charge?ment|desserte|\bcarga|descarga|lasting|iskrov",
@@ -650,13 +685,13 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             # anche dove il divieto c'era già: la mappa di solito non dice chi passa lo stesso
             if e or not r.get("_verifica") and quale(v.tag, r) in ("uguale", "altro") and not c: scrivi_eccezioni(v.coperti.setdefault(i, {}), r)
             if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica"): duri.add((v.id, i))
-            if d := sciolto(v.tag, q): sciolti.append((v, i, d))
+            if d := sciolto(v.tag, q): sciolti.append((v, i, d, q))
         esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
         if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r.get("_corsie") == "via" or r["tipo"] in cartelli.DURI and (r["eccetto"] or r["verso"])): esito = "da verificare"
         r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
         righe.append((r, esito, m_tot, nuovo, max(det, key=det.get) if det else "", (r["linee"][0][0], r["linee"][-1][-1])))
     m = 0.0
-    for v, i, d in sciolti:
+    for v, i, d in [x[:3] for x in sciolti] + rammenda(vie, sciolti, duri):
         c = v.coperti.setdefault(i, {})
         # un altro divieto ufficiale senza deroga sullo stesso pezzo vince
         if (v.id, i) in duri: continue

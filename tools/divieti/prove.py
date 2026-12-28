@@ -302,6 +302,19 @@ def prova_eccezioni():
     assert c == {"nm:except": "7.5 carico|0 nd"}, c
 
 
+def prova_rammenda():
+    """Bischofshofen, 28/12/2026: la B159 è hgv=no, la deroga ufficiale lasciava fuori segmenti di pochi metri e chi consegnava restava chiuso fuori."""
+    n = lambda da, a, passo=20: [(i, (13.2, 47.4 + i * passo * M)) for i in range(da, a + 1)]; r = {"tipo": "massa", "t": 7.5, "eccetto": "destinazione", "verso": 0, "testo": ""}
+    b, nome, altra = via(1, n(0, 30), ref="B159", hgv="no"), via(2, n(30, 32), ref="B159", hgv="no"), via(3, [(5, (13.2, 47.4 + 100 * M)), (900, (13.201, 47.4 + 100 * M))], name="Feldgasse", hgv="no")
+    d = {"hgv:conditional": "yes @ destination"}; vie = [b, nome, altra]; f = lambda si, duri=(), vv=vie: {(v.id, i) for v, i, _ in colloca.rammenda(vv, [(v, i, d, r) for v, i in si], set(duri))}
+    tutti = [(b, i) for i in range(30)]
+    assert f([x for x in tutti if x[1] not in (5, 6, 20)]) == {(1, 5), (1, 6), (1, 20), (2, 0), (2, 1)}                    # i buchi, e i 40 m in fondo; non la via di lato
+    assert f([x for x in tutti if not 5 <= x[1] < 20]) == {(2, 0), (2, 1)}                                                  # 300 m senza deroga: non è un buco
+    assert f([x for x in tutti if x[1] != 5], duri={(1, 5)}) == {(2, 0), (2, 1)}                                            # lì un altro divieto ufficiale non ha deroghe
+    lunga = via(4, [(30, (13.2, 47.4 + 600 * M)), (950, (13.2, 47.4 + 700 * M))], ref="B159", hgv="no"); assert f(tutti, vv=[b, lunga]) == set()
+    aperta = via(5, n(30, 31), ref="B159"); assert f(tutti, vv=[b, aperta]) == set() and f([]) == set()
+
+
 def prova_gip():
     import gip
     f = lambda d, e: gip.sensi({"TRUCK_RESTRICTION_DIRECTION": d}, {"EDGE_DIRECTION": e})
