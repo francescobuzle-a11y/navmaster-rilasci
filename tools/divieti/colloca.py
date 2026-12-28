@@ -279,6 +279,33 @@ class Rete:
         return out, presi, tot
 
 
+def dogane(pbf):
+    """I punti dove una strada importante finisce nel vuoto: il confine del Paese, perché la mappa è di un Paese solo."""
+    import osmium
+    capi = {}
+    for o in osmium.FileProcessor(pbf).with_locations().with_filter(osmium.filter.TagFilter(*(("highway", h) for h in cartelli.GRANDI))):
+        if o.is_way():
+            nn = [n for n in o.nodes if n.location.valid()]
+            for n in (nn[0], nn[-1]) if len(nn) > 1 else (): capi[n.ref] = (n.lon, n.lat)
+    usi = dict.fromkeys(capi, 0)
+    for o in osmium.FileProcessor(pbf, osmium.osm.WAY).with_filter(osmium.filter.KeyFilter("highway")):
+        for n in o.nodes:
+            if n.ref in usi: usi[n.ref] += 1
+    return [capi[n] for n, k in usi.items() if k == 1]
+
+
+DOGANA_M = 5000      # la mappa di un Paese sborda di tre o quattro chilometri oltre il confine
+
+
+def corsie(r, v, i, confini):
+    """Ungheria: il registro mette sul km della strada anche i cartelli di una corsia sola. Sull'autostrada un divieto ai camion senza deroga è quello
+    delle corsie per le auto al valico o di un'area di sosta: «via», non si scrive. Vicino al confine, sulle altre strade grandi, non si sa: «forse»,
+    si passa se non c'è di meglio. Il 28/12/2026 chiudeva ai camion Hegyeshalom (M1), Csanádpalota (M43) e Tornyosnémeti (M30)."""
+    if r.get("fonte") != "kozut" or r["eccetto"] or not (r["tipo"] == "camion" or r.get("solo_camion")) or v.classe not in cartelli.GRANDI: return None
+    if v.classe == "motorway": return "via"
+    return "forse" if any(geo.metri(v.punti[i], c) < DOGANA_M for c in confini) else None
+
+
 def etichette(tag, r, verso):
     """Le etichette OSM del divieto da aggiungere; {} se la mappa ha già altrettanto o di più. verso: 0, 1, -1 nella via."""
     t, dest = r.get("t"), r["eccetto"] in ("destinazione", "non detto")
@@ -506,6 +533,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
         if a_km(r):
             g = rig.get(sigla(r["strada"])); r["linee"] = linee_dai_km(r, g, [v for x in (sigla(r["strada"]), *parenti(sigla(r["strada"]))) for v in per.get(x, ())]) if g else []; r["_km"] = True
     rete = Rete(vie); righe = []; cartelli.stende(divieti, rete, sigla)
+    confini = dogane(pbf) if any(r.get("fonte") == "kozut" for r in divieti) else []
     for r in divieti:
         if not r["linee"]: righe.append((r, "non collocato", 0, 0, "", "")); continue
         cop, presi, tot = rete.copri(r)
@@ -519,10 +547,12 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             l = geo.metri(v.punti[i], v.punti[i + 1]); m_tot += l
             n = v.tag.get("ref") or v.tag.get("name") or v.classe; nomi[n] = nomi.get(n, 0) + l
             k = quale(v.tag, r); det[k] = det.get(k, 0) + l
-            e = etichette({**v.tag, **v.coperti.get(i, {})}, r, verso)
+            c = corsie(r, v, i, confini); q = {**r, "_verifica": True} if c == "via" else {**r, "eccetto": "non detto"} if c else r
+            if c: r["_corsie"] = c
+            e = etichette({**v.tag, **v.coperti.get(i, {})}, q, verso)
             if e: v.coperti.setdefault(i, {}).update(e); nuovo += l
         esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
-        if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r["tipo"] in cartelli.DURI and (r["eccetto"] or r["verso"])): esito = "da verificare"
+        if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r.get("_corsie") == "via" or r["tipo"] in cartelli.DURI and (r["eccetto"] or r["verso"])): esito = "da verificare"
         r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
         righe.append((r, esito, m_tot, nuovo, max(det, key=det.get) if det else "", (r["linee"][0][0], r["linee"][-1][-1])))
     if fuori: scrivi(pbf, fuori, {v.id: v for v in vie if v.coperti})
@@ -532,7 +562,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             for r, e, m, n, k, p in righe:
                 km = r.get("km", ["", ""]); q = [f"{x[1]:.5f},{x[0]:.5f}" for x in p] if p else ["", ""]
                 f.write("\t".join(str(x) for x in (e, r["id"], r.get("strada", ""), km[0], km[1], r.get("t", r.get("m", "")), r["tipo"], r["eccetto"] or "", r.get("orari", ""), round(m), round(n), k,
-                                                  r.get("_lontano", ""), r.get("_ponte", "") or r.get("_segno", ""), *q, r.get("_vie", "").replace("\t", " "), re.sub(r"\s+", " ", r.get("testo") or ""))) + "\n")
+                                                  r.get("_lontano", ""), r.get("_ponte", "") or r.get("_corsie", "") or r.get("_segno", ""), *q, r.get("_vie", "").replace("\t", " "), re.sub(r"\s+", " ", r.get("testo") or ""))) + "\n")
     c = {}
     for r, e, m, n, k, p in righe:
         z = c.setdefault(e, [0, 0.0, 0.0]); z[0] += 1; z[1] += m / 1000; z[2] += n / 1000

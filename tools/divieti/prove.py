@@ -170,6 +170,22 @@ def prova_altra_strada():
     assert aperti.nvdb_strada([rif("KV6000 S1D1", 0, 123)]) == (None, True) and aperti.nvdb_strada([]) == (None, False)
 
 
+def prova_corsie():
+    """Ungheria, 28/12/2026: ai valichi il cartello delle corsie per le auto non chiude la strada ai camion."""
+    n = [(i, (17.0 + i * 200 * M, 47.0)) for i in range(60)]; fine = [n[-1][1]]
+    r = {"fonte": "kozut", "tipo": "camion", "t": None, "eccetto": None, "solo_camion": False}
+    m1, s4 = via(1, n, highway="motorway", ref="M1"), via(2, n, highway="primary", ref="4")
+    assert colloca.corsie(r, m1, 50, fine) == colloca.corsie(r, m1, 0, fine) == "via"
+    assert colloca.corsie(r, s4, 50, fine) == "forse" and colloca.corsie(r, s4, 0, fine) is None
+    assert colloca.corsie({**r, "tipo": "massa", "t": 7.5, "solo_camion": True}, m1, 50, fine) == "via"
+    # un limite di peso di un ponte vale per tutti i veicoli, e resta; e così ciò che ha una deroga scritta o viene da un'ordinanza
+    assert colloca.corsie({**r, "tipo": "massa", "t": 7.5}, s4, 50, fine) is None and colloca.corsie({**r, "eccetto": "destinazione"}, s4, 50, fine) is None
+    assert colloca.corsie({**r, "fonte": "anas"}, m1, 50, fine) is None
+    # il numero di uno svincolo non è l'autostrada
+    q = {"tipo": "massa", "t": 7.5, "eccetto": None, "verso": 0, "strada": "10447", "linee": [[n[10][1], n[14][1]]]}
+    assert colloca.Rete([m1]).copri(q)[0] == [] and colloca.Rete([m1]).copri({**q, "strada": "M1"})[0]
+
+
 def prova_aperti():
     assert aperti.cifra("+3.,5t") == 3.0 or aperti.cifra("3,5t") == 3.5; assert aperti.cifra("Onleesbaar") is None
     assert aperti.limite("massa", 44) is None and aperti.limite("altezza", 4.5) is None and aperti.limite("asse", 8) == {"tipo": "asse", "t": 8}

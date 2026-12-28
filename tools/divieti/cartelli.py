@@ -71,6 +71,8 @@ def numerata(v): return any(NUMERATA.fullmatch(s) for s in v.sigle)
 
 def altra(minore, strada, v, duro):
     """La fonte dice quale strada è, e v di sicuro è un'altra: ha un altro numero, o è una strada grande."""
+    # il numero di uno svincolo o di una strada di servizio («10447») non è quello dell'autostrada che le corre accanto
+    if v.classe == "motorway" and NUMERO.fullmatch(strada): return True
     if minore: return numerata(v) or duro and v.classe in GRANDI
     # senza nome, mai su un'autostrada: a Varna i 3,4 m del sottopasso di Via del Paese erano finiti su 410 m di A22, che ci passa sopra
     if not strada and v.classe == "motorway": return True
