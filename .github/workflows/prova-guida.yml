@@ -1,0 +1,107 @@
+# L'app vera guidata su un Android in rete, quando non c'è un tablet a portata di mano: le mappe vere di
+# un Paese, i viaggi simulati di navtud tools/prova-guida/viaggi.json, schermate e video come artefatti.
+# L'app si costruisce dal suo codice con il solo controllo della licenza spento (l'emulatore non deve
+# registrarsi sul server vero); l'APK e le mappe in chiaro restano su questa macchina, non si pubblicano.
+name: Prova guida
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: "Codice di navtud da provare (commit, ramo)"
+        default: main
+      tools_ref:
+        description: "Ramo di navtud con tools/prova-guida"
+        default: main
+      number:
+        description: "Numero della versione mostrato dall'app"
+        default: "717"
+      countries:
+        description: "Paesi (lista JSON)"
+        default: '["italy","hungary"]'
+
+permissions:
+  contents: read
+
+jobs:
+  guida:
+    name: ${{ matrix.c }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        c: ${{ fromJson(inputs.countries) }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: rilasci, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navtud
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          persist-credentials: false
+          ref: ${{ inputs.tools_ref }}
+          path: strumenti
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navtud
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          persist-credentials: false
+          ref: ${{ inputs.app_ref }}
+          path: app
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navtud-engine
+          ssh-key: ${{ secrets.ENGINE_DEPLOY_KEY }}
+          persist-credentials: false
+          ref: main
+          path: engine
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "21"}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: "9.2.1"}
+      - name: Spazio e programmi
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          python3 -m pip install --quiet --break-system-packages cryptography pillow || python3 -m pip install --quiet cryptography pillow
+          df -h /
+      - name: Mappe del Paese
+        env:
+          DATA_MASTER_KEY: ${{ secrets.DATA_MASTER_KEY }}
+        run: |
+          bash strumenti/tools/prova-guida/paese.sh ${{ matrix.c }} rilasci/tools; df -h /
+      - name: App
+        env:
+          NM_BUILD_NUMBER: ${{ inputs.number }}
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/protomaps/basemaps-assets /tmp/assets
+          (cd /tmp/assets && git sparse-checkout set "fonts/Noto Sans Regular" "fonts/Noto Sans Medium" "fonts/Noto Sans Italic")
+          G=app/app/src/main/assets/glyphs; mkdir -p "$G"
+          for f in Regular Medium Italic; do cp -r "/tmp/assets/fonts/Noto Sans $f" "$G/NotoSans$f"; done
+          (cd app && python3 data/style/make_style.py app/src/main/assets/style)
+          (cd engine && chmod +x gradlew && ./gradlew --no-daemon -q :engine-core:androidJar)
+          cp engine/engine-core/build/libs/navmaster-engine-core.jar app/app/libs/
+          python3 strumenti/tools/prova-guida/prepara.py app
+          cd app && gradle :app:assembleRelease --no-daemon -q
+          ls -la app/build/outputs/apk/release
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Viaggi
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_c
+          cores: 4
+          disable-animations: true
+          ram-size: 6144M
+          disk-size: 20G
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: python3 strumenti/tools/prova-guida/prova.py app/app/build/outputs/apk/release/app-release.apk ${{ matrix.c }} foto
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "guida-${{ matrix.c }}", path: foto, retention-days: 5}
