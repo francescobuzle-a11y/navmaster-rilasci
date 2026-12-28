@@ -16,22 +16,25 @@ on:
       number:
         description: "Numero della versione mostrato dall'app"
         default: "717"
-      countries:
-        description: "Paesi (lista JSON)"
-        default: '["italy","hungary"]'
+      engine_ref:
+        description: "Codice di navtud-engine da provare"
+        default: main
+      cases:
+        description: "Paesi e Android (il primo Android ammesso è il 29)"
+        default: '[{"c":"italy","api":34},{"c":"hungary","api":29},{"c":"hungary","api":35}]'
 
 permissions:
   contents: read
 
 jobs:
   guida:
-    name: ${{ matrix.c }}
+    name: ${{ matrix.v.c }} Android ${{ matrix.v.api }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        c: ${{ fromJson(inputs.countries) }}
+        v: ${{ fromJson(inputs.cases) }}
     steps:
       - uses: actions/checkout@v4
         with: {path: rilasci, persist-credentials: false}
@@ -54,7 +57,7 @@ jobs:
           repository: francescobuzle-a11y/navtud-engine
           ssh-key: ${{ secrets.ENGINE_DEPLOY_KEY }}
           persist-credentials: false
-          ref: main
+          ref: ${{ inputs.engine_ref }}
           path: engine
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: "21"}
@@ -69,7 +72,7 @@ jobs:
         env:
           DATA_MASTER_KEY: ${{ secrets.DATA_MASTER_KEY }}
         run: |
-          bash strumenti/tools/prova-guida/paese.sh ${{ matrix.c }} rilasci/tools; df -h /
+          bash strumenti/tools/prova-guida/paese.sh ${{ matrix.v.c }} rilasci/tools; df -h /
       - name: App
         env:
           NM_BUILD_NUMBER: ${{ inputs.number }}
@@ -92,7 +95,7 @@ jobs:
       - name: Viaggi
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
+          api-level: ${{ matrix.v.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_c
@@ -101,7 +104,7 @@ jobs:
           ram-size: 6144M
           disk-size: 20G
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: python3 strumenti/tools/prova-guida/prova.py app/app/build/outputs/apk/release/app-release.apk ${{ matrix.c }} foto
+          script: python3 strumenti/tools/prova-guida/prova.py app/app/build/outputs/apk/release/app-release.apk ${{ matrix.v.c }} foto
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "guida-${{ matrix.c }}", path: foto, retention-days: 5}
+        with: {name: "guida-${{ matrix.v.c }}-${{ matrix.v.api }}", path: foto, retention-days: 5}
