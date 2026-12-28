@@ -62,12 +62,13 @@ def olanda(leggi):
         for x in d:
             p = x["properties"]; w = p.get("roadSectionId"); t = piatto(" ".join(s.get("text") or "" for s in p["supplementarySigns"])); c = p.get("conditions") or {}
             if not w: continue
-            z = detti.setdefault((codice[:3], int(w)), {"ecc": False, "ore": set(), "n": 0}); z["n"] += 1
+            z = detti.setdefault((codice[:3], int(w)), {"ecc": False, "ore": set(), "n": 0, "t": set()}); z["n"] += 1; z["t"].add(t[:80])
             z["ecc"] |= bool(re.search(r"bestemm|laden|lossen|aanwonend|ontheffing", t)) or any(set(e.get("category") or ()) & {"loading", "localTraffic"} for e in c.get("exemptions") or [])
             o = (c.get("restrictions") or {}).get("timeValidity")
             z["ore"].add(o or "")
     def detto(codice, w):
         z = detti.get((codice, w)); return ("destinazione" if z["ecc"] else None, next(iter(z["ore"])) if len(z["ore"]) == 1 else None) if z else (None, None)
+    def parole(codice, w): return " ".join(sorted(detti.get((codice, w), {}).get("t", ())))[:160]
     for c in ("C7", "C7B", "C17", "C21"): cartelli(c)
     out, scarti = {}, {}
     for strato, codice, tipo in (("lastbeperkingen", "C21", "massa"), ("aslastbeperkingen", "C20", "asse"), ("hoogtebeperkingen", "C19", "altezza"), ("lengtebeperkingen", "C17", "lunghezza")):
@@ -77,7 +78,7 @@ def olanda(leggi):
             if v is None or not l: ss.append(str(p["wvk_id"])); continue
             if not lim: continue
             e, o = detto(codice, p["wvk_id"])
-            rr.append(riga(f, f"{p['wvk_id']}-{p['van']}-{p['tot']}", linee=l, eccetto=eccezione(lim, l, e), orari=o, dal=(p.get("v_vrksbrd") or "")[:10], **{k: v for k, v in lim.items()}))
+            rr.append(riga(f, f"{p['wvk_id']}-{p['van']}-{p['tot']}", linee=l, eccetto=eccezione(lim, l, e), orari=o, dal=(p.get("v_vrksbrd") or "")[:10], testo=parole(codice, p["wvk_id"]), **{k: v for k, v in lim.items()}))
         out[f] = (rr, ss)
     d = json.loads(leggi("nl-verkeerstypen.json", WKD + "verkeerstypen", "cql_filter=(auto_h='J' AND vrchtt_h='N') OR (auto_t='J' AND vrchtt_t='N')")); rr = []
     for x in d["features"]:
@@ -85,7 +86,7 @@ def olanda(leggi):
         libero = {k: p[f"auto_{k}"] == "J" and p[f"vrchtt_{k}"] == "J" for k in "ht"}
         if not l: continue
         e, o = detto("C7", p["wvk_id"]); e7, o7 = detto("C7B", p["wvk_id"])
-        rr.append(riga("nl-verkeerstypen", str(p["wvk_id"]), linee=l, verso=1 if h and libero["t"] else -1 if t and libero["h"] else 0, eccetto=e or e7 or "non detto", orari=o or o7, tipo="camion", t=3.5))
+        rr.append(riga("nl-verkeerstypen", str(p["wvk_id"]), linee=l, verso=1 if h and libero["t"] else -1 if t and libero["h"] else 0, eccetto=e or e7 or "non detto", orari=o or o7, testo=parole("C7" if e or not e7 else "C7B", p["wvk_id"]), tipo="camion", t=3.5))
     out["nl-verkeerstypen"] = (rr, []); return out
 
 
@@ -499,8 +500,10 @@ def renania(leggi):
         for a, b in (("zeit1_von", "zeit1_bis"), ("zeit2_von", "zeit2_bis")):
             if x[a] and x[b]: ore.append(f"{x[a][:5]}-{x[b][:5]}")
         g = x["tage_einzl"]; gg = ",".join(n for n, c in zip(("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"), g) if c == "1") if len(g) == 7 and g not in ("0000000", "1111111") else ""
-        ecc = "destinazione" if si("1020_30", "1020_12", "1026_35", "1024_14", "1026_36", "1026_37", "1026_38", "1053_36", "1053_37") else None
-        out.append(riga("sevas", f"{x['segment_id']}-{x['restrkn_id']}", osm=int(x["osm_id"]) if x["osm_id"].isdigit() else None, linee=l, verso={"1": 1, "2": -1}.get(x["fahrtri"], 0), eccetto=eccezione(lim, l, ecc), orari=" ".join(filter(None, (gg, ",".join(ore)))), testo=x["name"], **lim))
+        # le targhe «frei»: Anlieger, Lieferverkehr, Durchgangsverkehr (vietato a chi passa soltanto); autobus e mezzi agricoli non aprono a chi consegna
+        chi = [n for n, k in (("residenti", ("1020_30", "1020_12")), ("consegne", ("1026_35",)), ("locale", ("1053_36", "1053_37")), ("autobus", ("1024_14",)), ("agricoli", ("1026_36", "1026_37", "1026_38"))) if si(*k)]
+        ecc = "destinazione" if set(chi) & {"residenti", "consegne", "locale"} else None
+        out.append(riga("sevas", f"{x['segment_id']}-{x['restrkn_id']}", osm=int(x["osm_id"]) if x["osm_id"].isdigit() else None, linee=l, verso={"1": 1, "2": -1}.get(x["fahrtri"], 0), eccetto=eccezione(lim, l, ecc), orari=" ".join(filter(None, (gg, ",".join(ore)))), testo=x["name"], **({"chi": chi} if chi else {}), **lim))
     return {"sevas": (out, scarti)}
 
 

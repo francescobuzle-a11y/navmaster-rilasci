@@ -277,6 +277,20 @@ def prova_aperti():
     (tipo, p, l), = aperti.tessera(campo(3, s), 1, 1, 0); assert tipo == 2 and p == {"id": 7} and l[0][0] == [0.0, 85.051129] and l[0][1] == [180.0, 0.0], l
 
 
+def prova_eccezioni():
+    e = lambda testo, ecc, **k: colloca.eccezioni({"testo": testo, "eccetto": ecc, **k})
+    assert e("Ord. 1278 eccetto carico e scarico e autorizzati", "destinazione") == ["carico", "autorizzati"]
+    assert e("AT5_JO_36_01_1 JO - L269 ausgenommen Anrainerverkehr: Mitterberghütten", "destinazione") == ["residenti"]
+    assert e("JO - B159 ausgenommen Ziel- und Quellverkehr: Gem: Bischofshofen", "destinazione") == ["locale"] == e("Kivéve Célforgalom", "destinazione") == e("", "destinazione")
+    assert e("kivéve árúszállítás", "destinazione") == ["consegne"] == e("Unntatt varetransport", "destinazione") and e("KIVÉVE ENGEDÉLLYEL, AUTÓBUSZ, MG. JÁRMŰVEK", "autorizzati") == ["autorizzati", "autobus", "agricoli"]
+    # «vietato agli autobus» non è un'eccezione; senza parole della fonte non se ne inventano, e «non detto» resta non detto
+    assert e("kivéve mezőgazdasági vontató", None) == ["agricoli"] and e("Forbudt for buss", None) == [] == e("Ordinanza 351/2021/AN", None) and e("2908 Pakruojis", "non detto") == ["nd"]
+    assert e("Musterstraße", "non detto", chi=["autobus"]) == ["autobus"]
+    c = {}; f = lambda **k: colloca.scrivi_eccezioni(c, {"tipo": "massa", "t": 7.5, "testo": "", "eccetto": "destinazione", **k})
+    f(testo="eccetto carico e scarico"); f(testo="eccetto residenti"); f(t=3.5, tipo="camion", eccetto="non detto"); f(tipo="altezza"); f(t=26, eccetto=None)
+    assert c == {"nm:except": "7.5 carico|0 nd"}, c
+
+
 def prova_gip():
     import gip
     f = lambda d, e: gip.sensi({"TRUCK_RESTRICTION_DIRECTION": d}, {"EDGE_DIRECTION": e})

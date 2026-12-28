@@ -18,6 +18,7 @@ from datetime import date, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cartelli, geo
+from base import piatto
 
 STRADE = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "road", "service"}
 MINORI = {"service", "track", "living_street"}
@@ -398,6 +399,39 @@ def sciolto(tag, r):
     return e
 
 
+# chi passa lo stesso, nelle lingue delle fonti: le parole che stanno sotto il cartello
+ECCEZIONI = {
+    "carico": r"carico|scarico|laden|lossen|entlad|belad|ladetatig|incarc|descarc|rakod|charge?ment|desserte|\bcarga|descarga|lasting|iskrov",
+    "consegne": r"consegn|livr|liefer|zustell|lever(?:en|ing)|a?ru\w*szall|szallitas|aprovizion|aptarna|apkalpo|piegad|varetransport|varelever|teeninda|citylogistics|reparto",
+    "locale": r"destinazion|\borigine|\bziel|\bquell|c[eé]?lforg|cimzett|traffico locale|plaatselijk|bestemm|doorgaand|gjennomkj|kohalik|sihtkoh|\blocal",
+    "residenti": r"resident|frontist|anrain|anlieg|riverain|bewoner|aanwonend|aangeland|lakos|rezident|riziden|gyvento|elanik|iedzivot",
+    "autorizzati": r"autorizza|autoriza|engedel|ontheffing|vergunning|\bluba|\bloal|loata|kooskolast|genehmig|dispens"}
+# queste si credono solo dopo una parola che vuol dire «eccetto»: da sole potrebbero essere i mezzi vietati
+ALTRI = {"autobus": r"autobus|\bbuss?\b|mezzi pubblici", "agricoli": r"agricol|mezogazd|\bmg\.|erdogazd|landwirt|landbouw|forst"}
+TRANNE = r"kiveve|eccetto|tranne|esclus|ausgenommen|unntatt|unntak|valja arvatud|uitgezonderd|\bsauf\b|\bcu exceptia|iznemot|isskyrus"
+
+
+def eccezioni(r):
+    """Chi passa lo stesso secondo la fonte, per il conducente: i nomi che l'app sa dire (BanExceptions.kt). «nd» = la fonte non dà eccezioni e non dice
+    che non ce ne sono. Il motore non le guarda: per il percorso conta `eccetto`."""
+    n, e = piatto(r.get("testo")), r["eccetto"]
+    if r.get("chi"): return r["chi"]                                # la fonte le ha già in caselle (SEVAS)
+    if e == "non detto" or r.get("_verifica"): return ["nd"]
+    out = [k for k, x in ECCEZIONI.items() if re.search(x, n)] if e == "destinazione" else ["autorizzati"] if e == "autorizzati" else []
+    if e == "destinazione" and not set(out) - {"autorizzati"}: out.insert(0, "locale")
+    if m := re.search(TRANNE, n): out += [k for k, x in ALTRI.items() if re.search(x, n[m.end():])]
+    return out
+
+
+def scrivi_eccezioni(c, r):
+    """In `nm:except` del pezzo c: una voce per limite («7.5 carico,residenti|0 nd»; 0 = divieto senza peso), la prima fonte vince."""
+    e = eccezioni(r)
+    if not e or r["tipo"] not in ("massa", "camion"): return
+    t = f"{r.get('t') or 0:g}" if r["tipo"] == "massa" or (r.get("t") or 0) > 3.5 else "0"
+    v = [x for x in c.get("nm:except", "").split("|") if x]
+    if t not in (x.split()[0] for x in v): c["nm:except"] = "|".join(v + [f"{t} {','.join(e)}"])
+
+
 def tonnellate(s):
     m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*t?\s*", s or ""); return float(m[1].replace(",", ".")) if m else None
 
@@ -609,6 +643,8 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             if c: r["_corsie"] = c
             e = etichette({**v.tag, **v.coperti.get(i, {})}, q, verso)
             if e: v.coperti.setdefault(i, {}).update(e); nuovo += l
+            # anche dove il divieto c'era già: la mappa di solito non dice chi passa lo stesso
+            if e or not r.get("_verifica") and quale(v.tag, r) in ("uguale", "altro") and not c: scrivi_eccezioni(v.coperti.setdefault(i, {}), r)
             if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica"): duri.add((v.id, i))
             if d := sciolto(v.tag, q): sciolti.append((v, i, d))
         esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
