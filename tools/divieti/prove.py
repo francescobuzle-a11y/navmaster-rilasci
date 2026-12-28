@@ -350,6 +350,8 @@ def prova_etichette():
     f = lambda tag, **k: colloca.sciolto(tag, r(eccetto="destinazione", **k))
     assert f({"maxweight": "7.5"}) and f({"maxweight": "3.5"}, t=3.5) and not f({"maxweight": "3.5"}) and not f({}) and not f({"maxweight": "7.5", "bridge": "yes"})
     assert not f({"maxweight": "7.5"}, orari="22:00-05:00") and not colloca.sciolto({"maxweight": "7.5"}, r(eccetto="non detto")) and not f({"maxweight": "7.5", "maxweight:conditional": "none @ delivery"})
+    assert f({"hgv": "no", "bridge": "yes"}) == {"hgv:conditional": "yes @ destination"} == f({"hgv": "no"}, t=None) and f({"maxweight": "7.5"}) == {"maxweight:conditional": "none @ destination"}
+    assert not f({"hgv": "no"}, t=26) and not f({"hgv": "no", "hgv:conditional": "yes @ delivery"}) and not f({"hgv": "destination"}) and not colloca.sciolto({"hgv": "no"}, r(eccetto="autorizzati"))
 
 
 # ---------------------------------------------------------------- il giro completo

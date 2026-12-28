@@ -388,11 +388,14 @@ CAMION_M = {"altezza": 4.2, "lunghezza": 18.8, "larghezza": 2.6}
 
 
 def sciolto(tag, r):
-    """La mappa ha già lo stesso limite di peso ma senza la deroga che la fonte ufficiale scrive: chi va a consegnare lì non arriverebbe più
-    (B320 in Austria, 28/12/2026: nessun camion fra Bischofshofen e Liezen). Non sui ponti, dove il limite può essere di portata."""
-    v = tonnellate(tag.get("maxweight"))
-    return r["tipo"] in ("massa", "camion") and r["eccetto"] == "destinazione" and not r.get("orari") and not r.get("_verifica") and bool(v) and abs(v - (r.get("t") or 0)) < .01 \
-        and "maxweight:conditional" not in tag and tag.get("bridge") in (None, "no")
+    """La deroga da aggiungere quando la mappa ha già lo stesso divieto senza quella che la fonte ufficiale scrive: chi va a consegnare lì non arriverebbe
+    più. Sul limite di peso (B320 in Austria) non sui ponti, dove può essere di portata; su `hgv=no` anche lì, perché la portata ha un'etichetta sua
+    (B159 nel centro di Bischofshofen, 28/12/2026: «ausgenommen Ziel- und Quellverkehr»), ma non se la fonte parla solo di camion più pesanti."""
+    if r["tipo"] not in ("massa", "camion") or r["eccetto"] != "destinazione" or r.get("orari") or r.get("_verifica"): return {}
+    e, t, v = {}, r.get("t") or 0, tonnellate(tag.get("maxweight"))
+    if v and abs(v - t) < .01 and "maxweight:conditional" not in tag and tag.get("bridge") in (None, "no"): e["maxweight:conditional"] = "none @ destination"
+    if tag.get("hgv") == "no" and "hgv:conditional" not in tag and t <= 7.5: e["hgv:conditional"] = "yes @ destination"
+    return e
 
 
 def tonnellate(s):
@@ -607,16 +610,18 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             e = etichette({**v.tag, **v.coperti.get(i, {})}, q, verso)
             if e: v.coperti.setdefault(i, {}).update(e); nuovo += l
             if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica"): duri.add((v.id, i))
-            if sciolto(v.tag, q): sciolti.append((v, i))
+            if d := sciolto(v.tag, q): sciolti.append((v, i, d))
         esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
         if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r.get("_corsie") == "via" or r["tipo"] in cartelli.DURI and (r["eccetto"] or r["verso"])): esito = "da verificare"
         r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
         righe.append((r, esito, m_tot, nuovo, max(det, key=det.get) if det else "", (r["linee"][0][0], r["linee"][-1][-1])))
     m = 0.0
-    for v, i in sciolti:
+    for v, i, d in sciolti:
         c = v.coperti.setdefault(i, {})
         # un altro divieto ufficiale senza deroga sullo stesso pezzo vince
-        if (v.id, i) not in duri and "maxweight" not in c and "maxweight:conditional" not in c: c["maxweight:conditional"] = "none @ destination"; m += geo.metri(v.punti[i], v.punti[i + 1])
+        if (v.id, i) in duri: continue
+        d = {k: x for k, x in d.items() if k not in c and k.split(":")[0] not in c}
+        if d: c.update(d); m += geo.metri(v.punti[i], v.punti[i + 1])
     if m: print(f"deroga per chi consegna aggiunta a limiti che la mappa aveva già: {m / 1000:.0f} km")
     if fuori: scrivi(pbf, fuori, {v.id: v for v in vie if v.coperti})
     if rapporto:
