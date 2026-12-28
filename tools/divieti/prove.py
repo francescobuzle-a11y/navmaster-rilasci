@@ -20,7 +20,18 @@ def prova_anas_tratti():
     assert raccogli.anas_strade("SS 73 BIS DI BOCCA TRABARIA dal km 50+200 al km 50+350 su tutte le corsie")[0][0] == "SS73bis"
     assert raccogli.anas_strade("R.A. 13 RACCORDO AUTOSTRADALE A/4 - TRIESTE dal km 16+162 al km 17+020")[0] == ("RA13", 16.162, 17.02, 0)
     due = raccogli.anas_strade("SS 280 DEI DUE MARI dal km 18+640 al km 21+400 su tutte le corsie , direzione LT-CZ SS 280 DEI DUE MARI dal km 23+600 al km 20+100")
-    assert len(due) in (1, 2) and due[0][:3] == ("SS280", 18.64, 21.4), due
+    assert [x[:3] for x in due] == [("SS280", 18.64, 21.4), ("SS280", 20.1, 23.6)], due
+    # i due sensi della stessa autostrada, scritti di fila; e il senso detto col nome della città
+    due = raccogli.anas_strade("A91 ROMA - AEROPORTO DI FIUMICINO dal km 4+800 al km 1+100 su tutte le corsie , Carreggiata direzione Roma A91 ROMA - AEROPORTO DI FIUMICINO dal km 1+100 al km 4+800 su tutte le corsie , Carreggiata direzione Fiumicino")
+    assert due == [("A91", 1.1, 4.8, -1), ("A91", 1.1, 4.8, 1)], due
+    a19 = "A19 PALERMO - CATANIA dal km 103+500 al km 119+500 su tutte le corsie , interdizione al transito per i veicoli con altezza superiore a 3,9m. dallo svincolo di Caltanissetta allo svincolo di Enna, nella carreggiata in direzione Palermo"
+    assert raccogli.anas_strade(a19) == [("A19", 103.5, 119.5, -1)] and raccogli.anas_strade(a19.replace("nella carreggiata in direzione Palermo", "in entrambe le carreggiate"))[0][3] == 0
+    # la SS4 qui è solo il nome dello svincolo
+    tre = "SS 685 DELLE TRE VALLI UMBRE dal km 0+000 al km 3+740 su tutte le corsie , divieto di sorpasso, svincolo SS4 'Via Salaria a Viadotto Lama) SS 685 DELLE TRE VALLI UMBRE dal km 3+740 al km 4+480 su tutte le corsie"
+    assert [x[:3] for x in raccogli.anas_strade(tre)] == [("SS685", 0.0, 3.74), ("SS685", 3.74, 4.48)], raccogli.anas_strade(tre)
+    # Valsugana: vietata ai camion la sola corsia di sorpasso
+    ss47 = "SS 47 DELLA VALSUGANA dal km 61+850 al km 63+600 sulla corsia di sorpasso , "
+    assert raccogli.anas_strade(ss47) == [] and len(raccogli.anas_strade(ss47.replace("di sorpasso", "di marcia"))) == 1
 
 
 def ordine(coda, n="1/2026/XX"):
@@ -54,6 +65,9 @@ def prova_anas_divieti():
     assert r[0]["orari"] == "19:30-05:30" and r[0]["fino"] == "2027-04-30" and r[0]["solo_camion"], r
     r = anas_di("divieto di transito a partire dal 22/11/2026 Interesserà: tutti veicoli ed ai complessi di veicoli di lunghezza superiore a 13m tutti gli autoveicoli veicoli aventi altezza superiore a 3,20m")
     assert {(x["tipo"], x["m"]) for x in r} == {("lunghezza", 13), ("altezza", 3.2)}, r
+    # le sole merci pericolose non sono tutti i camion
+    assert anas_di("divieto di transito a partire dal 10/12/2026 Interesserà: veicoli che trasportano merci pericolose") == []
+    assert [x["tipo"] for x in anas_di("divieto di transito a partire dal 10/12/2026 Interesserà: veicoli che trasportano merci")] == ["camion"]
     # i soli trasporti eccezionali non sono il camion normale
     assert anas_di("divieto di transito a partire dal 01/01/2026 Interesserà: tutti veicoli eccezionali e trasporti in condizioni di eccezionalità aventi massa superiore a 33t") == []
 
@@ -82,6 +96,20 @@ def prova_unisci():
     assert len(d["divieti"]) == 10 and "AVVISO" in n[0]                               # dimezzato: non si crede
     d, n = raccogli.unisci("p", {"a": ([A(i) for i in range(1, 11)] + [{"id": "a:99", "fonte": "a"}], [])}, prima, "oggi")
     assert {r["id"] for r in d["divieti"]} == {f"a:{i}" for i in range(1, 11)} and "1 nuovi, 1 tolti" in n[0], n
+
+
+def prova_archivio():
+    """ANAS non risponde ai server: vale l'elenco tenuto qui, senza i divieti scaduti; e se quello di prima è più recente, resta quello."""
+    A = lambda i, **k: {"id": f"anas:{i}", "fonte": "anas", "strada": "SS67", "km": [i, i + 1], **k}; B = {"id": "bolzano:1", "fonte": "bolzano", "linee": [[[0, 0], [1, 1]]]}
+    with tempfile.TemporaryDirectory() as c:
+        d = {"fonti": {"anas": {"letto": "2026-12-28T10"}}, "divieti": [A(1), A(2, fino="2027-01-31"), B], "ancore": [{"strada": "SS67", "km": 1, "punto": [11, 44]}, {"strada": "SS9", "km": 1, "punto": [11, 44]}]}
+        raccogli.archivia("italy", d, "2026-12-28T10", c)
+        p = raccogli.con_archivio("italy", None, "2027-01-15", c); assert [r["id"] for r in p["divieti"]] == ["anas:1", "anas:2"] and [x["strada"] for x in p["ancore"]] == ["SS67"], p
+        p = raccogli.con_archivio("italy", {"fonti": {"bolzano": {"letto": "x"}}, "divieti": [B]}, "2027-02-15", c); assert {r["id"] for r in p["divieti"]} == {"bolzano:1", "anas:1"}, p
+        e, n = raccogli.unisci("italy", {"anas": raccogli.Illeggibile("giù"), "bolzano": ([B], [])}, p, "2027-02-15T00"); assert len(e["divieti"]) == 2 and e["fonti"]["anas"]["letto"] == "2026-12-28T10" and "lette il 2026-12-28" in n[0], n
+        q = {"fonti": {"anas": {"letto": "2027-02-01", "righe": 1}}, "divieti": [A(9)]}; assert raccogli.con_archivio("italy", q, "2027-02-15", c) is q and raccogli.con_archivio("france", None, "2027-02-15", c) is None
+        try: raccogli.archivia("italy", d, "2027-01-01T00", c); assert False
+        except SystemExit: pass
 
 
 # ---------------------------------------------------------------- righello ed etichette

@@ -23,7 +23,7 @@ class Pagine:
     """Le pagine dalla rete, o da una cartella (per le prove); con curl, che completa le catene dei certificati."""
 
     def __init__(self, da=None, salva=None):
-        self.da, self.salva = da, salva
+        self.da, self.salva = da, salva; self.muti = set()      # i siti che non aprono nemmeno il collegamento: non si aspettano due volte
 
     def __call__(self, nome, url, *form):
         if self.da:
@@ -32,7 +32,9 @@ class Pagine:
             b = open(p, "rb").read()
             if not b: raise Vuota(f"{nome}: vuota")
             return b
-        c = ["curl", "-sSfL", "-m", "120", "--retry", "2", "-A", AGENTE, url]
+        sito = url.split("/")[2]
+        if sito in self.muti: raise Illeggibile(f"{nome}: {sito} non risponde")
+        c = ["curl", "-sSfL", "--connect-timeout", "20", "-m", "120", "--retry", "2", "-A", AGENTE, url]
         for k, t in TESTE.items():
             if k in url: c += ["-H", t]
         for f in form: c += ["--data-urlencode", f]
@@ -44,6 +46,7 @@ class Pagine:
         else:
             # l'indirizzo non si trova col DNS del posto (28/12/2026, sito ungherese dai server di GitHub): quello pubblico
             r = subprocess.run(c + (["--doh-url", "https://1.1.1.1/dns-query"] if r.returncode == 6 else []), capture_output=True)
+        if r.returncode == 28 and b"onnection timed out" in r.stderr: self.muti.add(sito)
         if r.returncode: raise Illeggibile(f"{nome}: {r.stderr.decode(errors='replace').strip()[:160]}")
         if self.salva: open(os.path.join(self.salva, nome), "wb").write(r.stdout)
         if not r.stdout: raise Vuota(f"{nome}: vuota")

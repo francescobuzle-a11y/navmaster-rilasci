@@ -27,7 +27,7 @@ con una chiave di sola lettura (segreto `APP_DEPLOY_KEY`) e non lo pubblicano.
   - Estonia: Transpordiamet, Tark Tee ([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/))
   - Francia: DiaLog e IGN BD TOPO (Licence Ouverte 2.0)
   - Germania: SEVAS, Renania Settentrionale-Vestfalia (dl-de/zero-2-0)
-  - Italia: Provincia di Bolzano (CC0), Provincia di Pisa (CC BY 4.0), ordinanze ANAS (condizioni non indicate dalla fonte)
+  - Italia: Provincia di Bolzano (CC0), Provincia di Pisa (CC BY 4.0), ordinanze ANAS (condizioni non indicate dalla fonte; copia con la data di lettura in `tools/divieti/it-anas.json`)
   - Lettonia: Latvijas Valsts ceļi (CC0)
   - Lituania: Via Lietuva (condizioni non indicate dalla fonte)
   - Norvegia: contiene dati sotto licenza NLOD resi disponibili da Statens vegvesen

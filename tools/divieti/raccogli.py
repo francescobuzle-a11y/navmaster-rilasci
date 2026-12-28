@@ -12,6 +12,7 @@ Una riga: {id, fonte, strada, km: [da, a] | linee: [[[lon, lat], …], …], ver
 dei km, -1 contrario, tipo: massa | asse | camion (t) | altezza | lunghezza | larghezza (m), eccetto, orari, dal, fino,
 solo_camion: il limite vale per i soli camion, testo}. Solo libreria standard.
 Uso: raccogli.py <paese>… --fuori cartella [--prima cartella] [--pagine cartella] [--salva cartella]
+     raccogli.py italy --fuori cartella --archivia     da un computer che legge ANAS: rifà it-anas.json
 """
 import argparse, gzip, html, io, json, os, re, struct, subprocess, sys, time, unicodedata, zipfile
 from datetime import datetime, timezone
@@ -217,18 +218,36 @@ def austria(leggi):
 # ---------------------------------------------------------------- Italia
 
 MERCI_IT = r"trasporto (?:di )?merci|trasportano merci|autocarri|autotreni|autoarticolati|mezzi pesanti"
-STRADA_IT = re.compile(r"\b(SS|SP|SR|NSA|SGC|R\.\s?A\.|RA|A)\s*(\d+)\b([^,;]*?)\s(?:dal|al) km\s*(\d+)\+(\d+)(?:\s+al km\s*(\d+)\+(\d+))?([^;]{0,90})")
+STRADA_IT = re.compile(r"\b(SS|SP|SR|NSA|SGC|R\.\s?A\.|RA|A)\s*(\d+)\b((?:(?!\b(?:SS|SP|SR|NSA|SGC)\s*\d)[^,;])*?)\s(?:dal|al) km\s*(\d+)\+(\d+)(?:\s+al km\s*(\d+)\+(\d+))?(?=([^;]{0,90}))")
+
+
+def anas_verso(nome, dopo):
+    """Il senso di un tratto: 1 verso i km che crescono, -1 il contrario, 0 tutti e due. «A19 PALERMO - CATANIA … direzione Palermo»: i km partono dal
+    primo nome, quindi si va verso i km più bassi."""
+    if re.search(r"entramb[ei]|ambo |ambedue|ambi i", dopo): return 0
+    if "decrescente" in dopo or "carreggiata sinistra" in dopo: return -1
+    if "crescente" in dopo or "carreggiata destra" in dopo: return 1
+    capi = [x.split() for x in piatto(nome).split(" - ")]; mete = re.findall(r"\bdir(?:ezione|\.)\s*([a-z']{4,})", dopo)
+    if len(capi) != 2 or not mete or re.search(r"\bdir(?:ezione|\.)\s*[a-z']+ e [a-z']{4,}", dopo): return 0
+    v = {-1 if m in capi[0] else 1 if m in capi[1] else 0 for m in mete}
+    return v.pop() if len(v) == 1 else 0
+
+
+# un divieto su queste corsie non è un divieto sulla strada: il camion viaggia a destra
+CORSIA_ALTRA = re.compile(r"\bsull[ae]? (?:corsi[ae] di (?:sorpasso|sinistra|emergenza|accelerazione|decelerazione)|ramp[ae])")
+CORSIA_SUA = re.compile(r"tutte le corsie|corsi[ae] di (?:marcia|destra)")
 
 
 def anas_strade(testo):
-    """I tratti di una frase ANAS: (strada, da km, a km, verso)."""
+    """I tratti di una frase ANAS: (strada, da km, a km, verso). Quelli su una corsia che il camion non usa restano fuori (SS47 Valsugana, 28/12/2026:
+    3,5 t sulla sola corsia di sorpasso, a destra si passa fino a 44 t)."""
     out = []
     for m in STRADA_IT.finditer(testo):
         su = re.match(r"\s*/?\s*(bis|ter|quater|quinquies|dir(?:\s?/?\s?[A-C])?|var(?:\s?/?\s?[A-C])?|racc)\b", m[3], re.I)
         a = int(m[4]) + int(m[5]) / 1000; b = int(m[6]) + int(m[7]) / 1000 if m[6] else a
-        dopo = piatto(re.split(r"\b(?:SS|SP|SR|R\.A\.|NSA|SGC) \d", m[8])[0])
-        verso = -1 if "decrescente" in dopo or "carreggiata sinistra" in dopo else 1 if "crescente" in dopo or "carreggiata destra" in dopo else 0
-        out.append((re.sub(r"[.\s]", "", m[1]) + m[2] + (re.sub(r"[\s/]", "", su[1].lower()) if su else ""), min(a, b), max(a, b), verso))
+        dopo = piatto(re.split(r"\b(?:SS|SP|SR|R\.A\.|NSA|SGC|A) ?\d", testo[m.start(8):m.start(8) + 320])[0])
+        if CORSIA_ALTRA.search(dopo) and not CORSIA_SUA.search(dopo): continue
+        out.append((re.sub(r"[.\s]", "", m[1]) + m[2] + (re.sub(r"[\s/]", "", su[1].lower()) if su else ""), min(a, b), max(a, b), anas_verso(m[3], dopo)))
     return out
 
 
@@ -257,7 +276,8 @@ def anas(leggi):
             for q in ("altezza", "lunghezza", "larghezza"):
                 m = re.search(q + r" superiore a\s*([\d.,]+)\s*m\b", chi)
                 if m and numero(m[1]): limiti.append((q, {"m": numero(m[1])}))
-            if not limiti and re.search(MERCI_IT, chi) and "superiore a" not in chi: limiti.append(("camion", {}))
+            # le sole merci pericolose non sono tutti i camion (SS280 Lamezia-Catanzaro, 28/12/2026)
+            if not limiti and re.search(MERCI_IT, re.sub(r"(?:che )?(?:trasport\w+ (?:di )?)?merci (?:pericolos|esplosiv|infiammabil)\w*", " ", chi)) and "superiore a" not in chi: limiti.append(("camion", {}))
             if not limiti:
                 if re.search(r"massa|merci|superiore", chi): scarti.append(f"{o['NUMERO_ORDINANZA']}: {chi[:110]}")
                 continue
@@ -341,7 +361,7 @@ def unisci(paese, nuovo, prima, ora):
         letto = ora; righe = scarti = None
         if isinstance(n, tuple):                          # un divieto senza luogo non si può mettere da nessuna parte
             n = [r for r in n[0] if ha_luogo(r)], n[1] + [f"senza luogo: {r['id']}" for r in n[0] if not ha_luogo(r)]
-        if n is None or isinstance(n, Exception): note.append(f"AVVISO {f}: non letta ({n}), restano le {len(v)} righe di prima")
+        if n is None or isinstance(n, Exception): note.append(f"AVVISO {f}: non letta ({n}), restano le {len(v)} righe di prima" + (f", lette il {prima['fonti'][f]['letto'][:10]}" if v and (prima.get("fonti", {}).get(f) or {}).get("letto") else ""))
         elif v and len(n[0]) < len(v) * MENO_DI: note.append(f"AVVISO {f}: {len(n[0])} righe contro {len(v)} di prima, restano quelle di prima")
         else: righe, scarti = n
         if righe is None: righe, letto, scarti = v, ((prima or {}).get("fonti", {}).get(f) or {}).get("letto"), []
@@ -353,16 +373,40 @@ def unisci(paese, nuovo, prima, ora):
     return out, note
 
 
+ARCHIVI = {"italy": ("anas", "it-anas.json")}
+
+
+def con_archivio(paese, prima, oggi, cartella=os.path.dirname(os.path.abspath(__file__))):
+    """ANAS non risponde ai server che costruiscono le mappe (28/12/2026): se la lettura non riesce vale l'elenco letto da un altro computer e
+    tenuto qui con la sua data, quando è più recente di quello di prima. I divieti già scaduti restano fuori."""
+    if paese not in ARCHIVI or not os.path.exists(os.path.join(cartella, ARCHIVI[paese][1])): return prima
+    f, nome = ARCHIVI[paese]; a = json.load(open(os.path.join(cartella, nome), encoding="utf8")); p = {"fonti": {}, "divieti": [], "ancore": [], **(prima or {})}
+    if (p["fonti"].get(f) or {}).get("righe") and p["fonti"][f]["letto"] >= a["letto"]: return prima
+    righe = [r for r in a["divieti"] if not r.get("fino") or r["fino"] >= oggi]
+    return {**p, "fonti": {**p["fonti"], f: {"letto": a["letto"], "righe": len(righe), "scartate": 0}}, "divieti": [r for r in p["divieti"] if r["fonte"] != f] + righe,
+            "ancore": a["ancore"] + p["ancore"]}
+
+
+def archivia(paese, d, ora, cartella=os.path.dirname(os.path.abspath(__file__))):
+    f, nome = ARCHIVI[paese]; righe = [r for r in d["divieti"] if r["fonte"] == f]
+    if d["fonti"][f]["letto"] != ora or not righe or not d.get("ancore"): raise SystemExit(f"{f}: oggi non letta, {nome} resta com'è")
+    r = lambda x: ",\n".join(json.dumps(y, ensure_ascii=False, separators=(",", ":")) for y in x)
+    vie = {x["strada"].upper() for x in righe}
+    with open(os.path.join(cartella, nome), "w", encoding="utf8") as o:
+        o.write(f'{{"fonte":"ANAS S.p.A., ordinanze e avvisi di viabilità, www.stradeanas.it","letto":"{ora}","divieti":[\n{r(righe)}\n],"ancore":[\n{r(x for x in d["ancore"] if x["strada"].upper() in vie)}\n]}}\n')
+
+
 def main():
     if sys.argv[1:] == ["--elenco"]: print("\n".join(PAESI)); return
     ap = argparse.ArgumentParser()
     ap.add_argument("paesi", nargs="+", choices=sorted(PAESI)); ap.add_argument("--fuori", required=True); ap.add_argument("--prima")
-    ap.add_argument("--pagine"); ap.add_argument("--salva")
+    ap.add_argument("--pagine"); ap.add_argument("--salva"); ap.add_argument("--archivia", action="store_true")
     a = ap.parse_args(); os.makedirs(a.fuori, exist_ok=True)
     leggi = Pagine(a.pagine, a.salva); ora = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     for p in a.paesi:
         vecchio = os.path.join(a.prima, f"divieti-{p}.json") if a.prima else ""
         prima = json.load(open(vecchio, encoding="utf8")) if os.path.exists(vecchio) else None
+        if not a.archivia: prima = con_archivio(p, prima, ora[:10])
         try: nuovo = PAESI[p](leggi)
         except Illeggibile as e: nuovo = {f: e for f in ((prima or {}).get("fonti") or {p: 0})}
         d, note = unisci(p, nuovo, prima, ora)
@@ -373,6 +417,7 @@ def main():
             # i punti di prima restano: un km non si sposta, e così col tempo se ne sanno di più
             if p == "italy": d["ancore"] = list({(x["strada"], x["km"]): x for x in (prima or {}).get("ancore", []) + d["ancore"]}.values())
         json.dump(d, open(os.path.join(a.fuori, f"divieti-{p}.json"), "w", encoding="utf8"), ensure_ascii=False, separators=(",", ":"))
+        if a.archivia and p in ARCHIVI: archivia(p, d, ora)
         print(f"== {p}"); print("\n".join(note))
 
 
