@@ -164,6 +164,9 @@ def prova_altra_strada():
     rif = lambda f, a, b, arm=False: {"kortform": f, "strekning": {"arm": arm, "fra_meter": a, "til_meter": b}}
     assert aperti.nvdb_strada([rif("EV39 S1D1 m0-900", 0, 900)]) == ("E39", False) and aperti.nvdb_strada([rif("FV5402 S1D1", 0, 9)]) == ("5402", False)
     assert aperti.nvdb_strada([rif("EV16 S14D50 m0-5", 0, 5), rif("EV16 S14D50 m5-1926", 5, 1926, True)]) == (None, True)
+    assert aperti.nvdb_strada([rif("EV6 S116D1 m4139 KD1 m66", 0, 0)]) == (None, True)
+    c = dict(r(tipo="altezza", m=3.9, linee=[[(9.0, 60.0 + 100 * M), (9.0, 60.0 + 140 * M)]]), punto=[9.0, 60.0 + 100 * M])
+    assert su(c, e39()) == set() and su({**c, "_verifica": True}, e39()) == {1} and su({**c, "tipo": "camion", "t": 3.5}, e39()) == {1}
     assert aperti.nvdb_strada([rif("KV6000 S1D1", 0, 123)]) == (None, True) and aperti.nvdb_strada([]) == (None, False)
 
 

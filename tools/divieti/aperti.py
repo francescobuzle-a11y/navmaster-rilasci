@@ -199,12 +199,13 @@ def wkt(s, gira=True):
 
 def nvdb_strada(rif):
     """(numero, è una strada senza numero) dai riferimenti del registro: EV16, RV13, FV5402 sono europee, statali e provinciali; KV, PV,
-    SV comunali, private e forestali. Un braccio («arm») porta il numero della strada grande ma è quella che se ne stacca."""
+    SV comunali, private e forestali. Un braccio («arm»), uno
+    svincolo («KD») o un'area portano il numero della strada grande ma sono quello che se ne stacca."""
     q = {}
     for x in rif:
         n = re.match(r"([ERFKPS])V(\d+)", x.get("kortform", "")); t = x.get("strekning") or {}
         if not n: continue
-        k = None if n[1] in "KPS" or t.get("arm") or x.get("sideanlegg") else ("E" if n[1] == "E" else "") + n[2]
+        k = None if n[1] in "KPS" or t.get("arm") or x.get("sideanlegg") or x.get("kryssystem") or " KD" in x["kortform"] else ("E" if n[1] == "E" else "") + n[2]
         q[k] = q.get(k, 0) + max(1, (t.get("til_meter") or 0) - (t.get("fra_meter") or 0))
     if not q: return None, False
     k = max(q, key=q.get); return (k, k is None) if q[k] > .7 * sum(q.values()) else (None, False)

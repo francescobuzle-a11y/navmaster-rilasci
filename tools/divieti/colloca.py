@@ -250,6 +250,8 @@ class Rete:
                         if abs(co) < .8: continue
                         stessa = bool(nomi & v.sigle) if not osm else v.id == osm
                         if not stessa and troppo(r, v, d): continue
+                        # un cartello di una strada piccola non sborda su quella grande: Mosjøen, 3 m di E6 chiusi da un «3,9 m» all'uscita della rotonda
+                        if duro and "punto" in r and not r.get("_verifica") and v.classe in cartelli.GRANDI: continue
                         # la fonte dice quale strada è: su un'altra col suo numero non va. Norvegia, 28/12/2026: i 12,4 m delle stradine accanto alla E6 e alla E39 le chiudevano ai bilici
                         if not stessa and cartelli.altra(r.get("minore"), strada, v, duro): continue
                         if d > (LARGO_STESSA if stessa else LARGO_LINEA): continue
