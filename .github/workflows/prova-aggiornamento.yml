@@ -1,0 +1,81 @@
+# The update of the app for real, on an emulator: an older version is installed, its banner
+# «Aggiorna ora» is touched as a driver does, and after it the tablet must have the version [to]
+# (a published release). Run it after publishing a version and before assigning it in /admin.
+# The old app is built from its own code (private repository navtud) with only one screen added,
+# tools/prova-aggiornamento, that shows the real banner; nothing is published.
+name: Prova aggiornamento
+
+on:
+  workflow_dispatch:
+    inputs:
+      to:
+        description: "Versione pubblicata a cui aggiornarsi (es. 716)"
+        required: true
+      tools_ref:
+        description: "Ramo di navtud con tools/prova-aggiornamento"
+        default: main
+      cases:
+        description: "Versioni di partenza: numero, commit e Android"
+        default: '[{"from":711,"ref":"0719d5d","api":34},{"from":715,"ref":"b62516f","api":34},{"from":715,"ref":"b62516f","api":30}]'
+
+permissions:
+  contents: read
+
+jobs:
+  aggiorna:
+    name: da ${{ matrix.c.from }} (${{ matrix.c.ref }}) Android ${{ matrix.c.api }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        c: ${{ fromJson(inputs.cases) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navtud
+          ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
+          ref: ${{ inputs.tools_ref }}
+          fetch-depth: 0
+          path: nuova
+      - uses: actions/checkout@v4
+        with:
+          repository: francescobuzle-a11y/navtud-engine
+          ref: main
+          path: engine
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "21"}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: "9.2.1"}
+      - name: App vecchia con la schermata della prova
+        env:
+          NM_BUILD_NUMBER: ${{ matrix.c.from }}
+          REF: ${{ matrix.c.ref }}
+        run: |
+          git -C nuova worktree add --detach "$PWD/vecchia" "$REF"
+          (cd engine && chmod +x gradlew && ./gradlew --no-daemon -q :engine-core:androidJar)
+          cp engine/engine-core/build/libs/navmaster-engine-core.jar vecchia/app/libs/
+          python3 nuova/tools/prova-aggiornamento/prepara.py vecchia
+          cd vecchia && gradle :app:assembleRelease --no-daemon -q
+          ls -la app/build/outputs/apk/release
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Si tocca «Aggiorna ora»
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          TO: ${{ inputs.to }}
+        with:
+          api-level: ${{ matrix.c.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_c
+          disable-animations: true
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: python3 nuova/tools/prova-aggiornamento/prova.py vecchia/app/build/outputs/apk/release/app-release.apk "$TO" shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "schermate-${{ matrix.c.from }}-${{ matrix.c.ref }}-api${{ matrix.c.api }}", path: shots, retention-days: 5}
