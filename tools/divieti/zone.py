@@ -21,6 +21,9 @@ BGL = [K + "Berchtesgadener Land", K + "Traunstein"]
 LUNGAU = b("Tamsweg, Murau, Murtal"); TELFS4 = g("Inzing, Hatting, Polling in Tirol, Flaurling"); WATTENS = g("Wattens, Wattenberg, Volders")
 GOING = g("Going am Wilden Kaiser, Reith bei Kitzbühel, Oberndorf in Tirol"); SOLE = "Bad Goisern am Hallstättersee, Bad Ischl, Ebensee am Traunsee, Gosau, Hallstatt, Obertraun, St. Wolfgang im Salzkammergut, Steinbach am Attersee, Traunkirchen, Abtenau, Annaberg-Lungötz, St. Gilgen, Strobl, Rußbach am Paß Gschütt"
 
+INN = [D + x for x in ("Kirchdorf a.Inn", "Julbach", "Simbach a.Inn", "Wittibreut", "Stubenberg", "Ering", "Kößlarn", "Malching")]
+DURCH = " LKW-Durchfahrtverbot für Lastkraftfahrzeuge wenn das höchst zulässige Gesamtgewicht des Lastkraftfahrzeugs oder eines mitgeführten Anhängers 7,5t überschreitet"
+
 # testo del GIP -> chi arriva (Z), chi parte (Q), tutti e due (ZQ)
 GIP = {
     # Burgenland
@@ -37,6 +40,11 @@ GIP = {
     "WO - B70 Zielverkehr Bezirk Wolfsberg": ("Z", b("Wolfsberg")),
     "WO - B70 Zielverkehr Gemeinde Wolfsberg": ("Z", g("Wolfsberg")),
     "WO - B80 ausgenommen Zielverkehr: Bez: Wolfsberg": ("Z", b("Wolfsberg")),
+    # Alta Austria. Il GIP non dice chi è esentato; lo dicono le ordinanze del distretto di Braunau del 27/04/2020, § 2 (land-oberoesterreich.gv.at,
+    # Dokumente_BH_BR, lette il 28/12/2026): BHBR-2016-198940/155, -198930/170, -198966/119
+    "B156_1" + DURCH: ("ZQ", [SBG] + b("Braunau") + INN),
+    "B147_1" + DURCH: ("ZQ", [SBG] + b("Braunau, Ried, Vöcklabruck") + INN),
+    "L505_1" + DURCH: ("ZQ", [SBG] + b("Braunau, Ried, Vöcklabruck") + INN),
     # Bassa Austria
     "BL Ausnahme Pellendorf,Lanzendorf Zielverkehr": ("Z", g("Lanzendorf")),                       # Pellendorf è una frazione di Himberg
     "BL LKW Ausnahme Bezirk Neusiedl am See Zielverkehr": ("Z", b("Neusiedl am See")),

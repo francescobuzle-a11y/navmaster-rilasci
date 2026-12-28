@@ -345,6 +345,7 @@ def prova_zone():
     assert dentro("AT-50404", 13.2196, 47.4165) and dentro("AT-5", 13.044, 47.8) and dentro("DE-09", 11.576, 48.137) and not dentro("DE-09172116", 12.877, 47.725)
     assert "AT-506" in f("ZE - Felbertauernstraße ausgenommen Ziel- und Quellverkehr: Bez: Zell/See  / Bayern: Berchtesgaden, Traunstein")["Q"]
     assert f("KB LKW Ausnahme Bezirke Kitzbühel und div. Gemeinden in Kufstein Zielverkehr") == {"Z": ["AT-704"]}
+    b156 = f("B156_1" + zone.DURCH); assert {"AT-404", "AT-5"} < set(b156["Z"]) and len(b156["Q"]) == 10 and "AT-412" not in b156["Z"]          # l'ordinanza di Braunau
     # quello che restringe o non nomina non dà zone
     for t in ("KB LKW Ausnahme div. Bezirke Zielverkehr", "BL LKW Ausnahme südlich B10 Zielverkehr", "MD LKW Ausnahme Guntramsdorf", "JO - B159 ausgenommen Ziel- und Quellverkehr: Gemeinde: Werfen (Ortsteile: Sulzau, Tenneck, Imlau, Werfen)",
               "SV - B94 ausgenommen Zielverkehr: Gem: insgesamt 18 Gemeinden entlang der B94", "BN LKW Ausnahme Zielverkehr Alland,Baden und Heiligenkreuz zeitl. Beschränkung", "", None): assert f(t) is None, t
