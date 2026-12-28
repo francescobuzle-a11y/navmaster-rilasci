@@ -24,6 +24,7 @@ STRADE = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified
 MINORI = {"service", "track", "living_street"}
 LARGO_STESSA = 40.0     # l'altra carreggiata della stessa strada
 LARGO_GEMELLA = 100.0   # i due sensi unici di una strada nei paesi, sulle due rive di un fiume (DN14 a Sibiu)
+SEGUE_M = 100               # metri lungo una strada senza numero che bastano per dire che il divieto è anche suo
 LARGO_LINEA = 25.0      # la linea ufficiale e quella di OSM
 BUCO_KM = 12.0          # una strada che perde il numero dentro una città
 DURATA = 45             # giorni: quanto può restare in giro una mappa prima della prossima
@@ -236,7 +237,7 @@ class Rete:
 
     def copri(self, r):
         """I tratti di strada sotto la linea del divieto: {via: {tratto: quota di linea nel verso della via}} e i metri della linea coperti."""
-        strada = sigla(r.get("strada")); nomi = {strada, *parenti(strada)} - {""}; osm = r.get("osm") if r.get("osm") in self.ids else None; tutti, presi = {}, 0.0; tot = 0.0; duro = r["tipo"] in cartelli.DURI
+        strada = sigla(r.get("strada")); nomi = {strada, *parenti(strada)} - {""}; osm = r.get("osm") if r.get("osm") in self.ids else None; tutti, propri = {}, {}; tot = 0.0; duro = r["tipo"] in cartelli.DURI
         anonima = not osm and "km" not in r and "punto" not in r and not cartelli.NUMERO.fullmatch(strada)      # una linea che non dice di che strada è
         largo = LARGO_GEMELLA if r.get("_km") and not r["verso"] else LARGO_STESSA
         for linea in r["linee"]:
@@ -264,7 +265,7 @@ class Rete:
                         if d > (LARGO_STESSA if stessa else LARGO_LINEA): continue
                         vicini.append((not stessa, d + (12 if v.classe in MINORI else 0) + (8 if v.tag["highway"].endswith("_link") else 0), d, v, i, co))
                     if not vicini: continue
-                    m = min(vicini, key=lambda x: x[:3]); presi += l / n
+                    m = min(vicini, key=lambda x: x[:3]); propri[id(m[3])] = propri.get(id(m[3]), 0.0) + l / n
                     buoni = [m]
                     # la stessa strada con le carreggiate divise: anche l'altra, se il divieto è dei due versi
                     if m[3].senso: buoni += [x for x in vicini + oltre if x[3] is not m[3] and x[3].senso and x[3].sigle & (m[3].sigle or {0}) and x[3].classe == m[3].classe and x[5] * x[3].senso * m[5] * m[3].senso < 0]
@@ -273,9 +274,11 @@ class Rete:
                         z = tutti.setdefault(id(v), (v, {}))[1].setdefault(i, [0.0, 0.0]); z[0 if co > 0 else 1] += l / n
         if anonima:
             # la fonte non la chiama per numero: su una strada importante il limite resta solo se corre su quella, non se la tocca all'incrocio o le passa sotto
-            per = {}
-            for v, q in tutti.values(): k = frozenset(v.sigle) or v.id; per[k] = per.get(k, 0) + sum(map(sum, q.values()))
-            tutti = {k: (v, q) for k, (v, q) in tutti.items() if v.classe not in (*cartelli.GRANDI, "secondary") or per[frozenset(v.sigle) or v.id] >= .5 * presi}
+            # senza numero nemmeno in OSM la strada è quella col suo nome, e può essere una delle tante dell'elenco (i centri di Wels e Linz): basta che la linea
+            # la segua per un po'. Contate via per via si perdevano tutti i 16 km della Felbertauernstraße (28/12/2026)
+            per, presi = {}, sum(propri.values()); chi = lambda v: frozenset(v.sigle) or v.tag.get("name") or v.id
+            for v, q in tutti.values(): per[chi(v)] = per.get(chi(v), 0) + sum(map(sum, q.values()))
+            tutti = {k: (v, q) for k, (v, q) in tutti.items() if v.classe not in (*cartelli.GRANDI, "secondary") or per[chi(v)] >= .5 * presi or not duro and not v.sigle and per[chi(v)] >= SEGUE_M}
         out = []
         for v, q in tutti.values():
             for i, (av, ind) in sorted(q.items()):
@@ -283,7 +286,8 @@ class Rete:
                 # un limite duro lungo 50 m non chiude un tratto di 400 m di una strada importante
                 if av + ind < (seg * .5 if duro and anonima and v.classe in (*cartelli.GRANDI, "secondary") else min(seg * .5, 40, tot * .4)): continue
                 out.append((v, i, 1 if av >= ind else -1))
-        return out, presi, tot
+        # coperti sono solo i metri rimasti: una strada scartata qui sopra non è un divieto collocato
+        return out, sum(m for k, m in propri.items() if k in tutti), tot
 
 
 def altro_senso(cop, vie_strada):

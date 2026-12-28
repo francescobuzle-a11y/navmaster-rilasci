@@ -219,6 +219,13 @@ def prova_altra_strada():
     lato = via(2, [(7, (9.0, 60.0 + 350 * M)), (901, (9.0, 60.0 + 351 * M)), (900, (9.006, 60.0 + 900 * M))], highway="unclassified")
     assert su(r(), e39()) == {1}      # una strada senza nome che corre tutta sulla statale è la statale
     y = r(linee=[[(9.0, 60.0 + 300 * M), (9.0, 60.0 + 350 * M), (9.006, 60.0 + 900 * M)]]); assert su(y, e39(), lato) == {2}, su(y, e39(), lato)
+    # Felbertauernstraße: OSM la tiene in tante vie senza numero, e nessuna da sola fa la metà della linea. A Wels e Linz l'elenco ne nomina parecchie insieme
+    pezzi = [via(10 + k, n(0, 9.0, 0, 20)[k * 4:k * 4 + 5], name="Felbertauernstraße") for k in range(5)]
+    y = r(tipo="massa", t=7.5, eccetto="destinazione", verso=1, linee=[[(9.0, 60.0), (9.0, 60.0 + 1000 * M)]])
+    assert su(y, *pezzi) == {10, 11, 12, 13, 14} and su({**y, "tipo": "lunghezza"}, *pezzi) == {10, 11, 12, 13, 14}
+    citta = [via(20 + k, n(0, 9.0, 0, 20)[k * 5:k * 5 + 6], name=f"Straße {k}") for k in range(4)]; assert su(y, *citta) == {20, 21, 22, 23} and su({**y, "tipo": "lunghezza"}, *citta) == set()
+    # e una strada scartata non conta come collocata
+    assert colloca.Rete(citta).copri({**y, "tipo": "lunghezza"})[1] == 0 and round(colloca.Rete(citta).copri(y)[1]) == 1000
     # Varna: il sottopasso di 50 m, quasi parallelo, non chiude l'A22
     a22 = via(3, n(0, 9.0, 0, 20)[::8], highway="motorway", ref="A22", oneway="yes")
     for t in ({"tipo": "altezza", "m": 3.4}, {"tipo": "massa", "t": 20}): assert su(r(linee=[[(9.0, 60.0 + 100 * M), (9.00025, 60.0 + 150 * M)]], **t), a22) == set()
