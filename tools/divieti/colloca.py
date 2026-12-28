@@ -22,6 +22,7 @@ import cartelli, geo
 STRADE = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "road", "service"}
 MINORI = {"service", "track", "living_street"}
 LARGO_STESSA = 40.0     # l'altra carreggiata della stessa strada
+LARGO_GEMELLA = 100.0   # i due sensi unici di una strada nei paesi, sulle due rive di un fiume (DN14 a Sibiu)
 LARGO_LINEA = 25.0      # la linea ufficiale e quella di OSM
 BUCO_KM = 12.0          # una strada che perde il numero dentro una città
 DURATA = 45             # giorni: quanto può restare in giro una mappa prima della prossima
@@ -236,6 +237,7 @@ class Rete:
         """I tratti di strada sotto la linea del divieto: {via: {tratto: quota di linea nel verso della via}} e i metri della linea coperti."""
         strada = sigla(r.get("strada")); nomi = {strada, *parenti(strada)} - {""}; osm = r.get("osm") if r.get("osm") in self.ids else None; tutti, presi = {}, 0.0; tot = 0.0; duro = r["tipo"] in cartelli.DURI
         anonima = not osm and "km" not in r and "punto" not in r and not cartelli.NUMERO.fullmatch(strada)      # una linea che non dice di che strada è
+        largo = LARGO_GEMELLA if r.get("_km") and not r["verso"] else LARGO_STESSA
         for linea in r["linee"]:
             for a, b in zip(linea, linea[1:]):
                 l = geo.metri(a, b)
@@ -243,8 +245,8 @@ class Rete:
                 n = max(1, round(l / 20)); tot += l
                 for k in range(n):
                     f = (k + .5) / n; p = (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f)
-                    vicini = []
-                    for d, t, c, e, (v, i) in self.g.vicini(p, LARGO_STESSA):
+                    vicini, oltre = [], []
+                    for d, t, c, e, (v, i) in self.g.vicini(p, largo):
                         if v.classe not in STRADE: continue
                         co = angolo(a, b, c, e)
                         if abs(co) < .8: continue
@@ -254,13 +256,14 @@ class Rete:
                         if duro and "punto" in r and not r.get("_verifica") and v.classe in cartelli.GRANDI: continue
                         # la fonte dice quale strada è: su un'altra col suo numero non va. Norvegia, 28/12/2026: i 12,4 m delle stradine accanto alla E6 e alla E39 le chiudevano ai bilici
                         if not stessa and cartelli.altra(r.get("minore"), strada, v, duro): continue
+                        if stessa and d > LARGO_STESSA and v.senso and not v.tag.get("junction"): oltre.append((False, d, d, v, i, co))
                         if d > (LARGO_STESSA if stessa else LARGO_LINEA): continue
                         vicini.append((not stessa, d + (12 if v.classe in MINORI else 0) + (8 if v.tag["highway"].endswith("_link") else 0), d, v, i, co))
                     if not vicini: continue
                     m = min(vicini, key=lambda x: x[:3]); presi += l / n
                     buoni = [m]
                     # la stessa strada con le carreggiate divise: anche l'altra, se il divieto è dei due versi
-                    if m[3].senso: buoni += [x for x in vicini if x[3] is not m[3] and x[3].senso and x[3].sigle & (m[3].sigle or {0}) and x[3].classe == m[3].classe and x[5] * x[3].senso * m[5] * m[3].senso < 0]
+                    if m[3].senso: buoni += [x for x in vicini + oltre if x[3] is not m[3] and x[3].senso and x[3].sigle & (m[3].sigle or {0}) and x[3].classe == m[3].classe and x[5] * x[3].senso * m[5] * m[3].senso < 0]
                     for x in buoni:
                         v, i, co = x[3:]
                         z = tutti.setdefault(id(v), (v, {}))[1].setdefault(i, [0.0, 0.0]); z[0 if co > 0 else 1] += l / n
@@ -277,6 +280,42 @@ class Rete:
                 if av + ind < (seg * .5 if duro and anonima and v.classe in (*cartelli.GRANDI, "secondary") else min(seg * .5, 40, tot * .4)): continue
                 out.append((v, i, 1 if av >= ind else -1))
         return out, presi, tot
+
+
+def altro_senso(cop, vie_strada):
+    """Il divieto è dei due versi, ma nei paesi la strada si divide in due vie a senso unico lontane fra loro (DN14 a Sibiu: Malului a scendere, Cibinului a
+    salire) e la linea dei km ne segue una. Da dove finisce ogni pezzo a senso unico si torna al suo inizio sulla stessa strada: quello è l'altro senso."""
+    coperti = {(v.id, i) for v, i, _ in cop}; avanti, archi, dove = {}, {}, {n: p for v in vie_strada for n, p in zip(v.nodi, v.punti)}
+    for v, i, _ in cop:
+        if v.senso: a, b = (v.nodi[i], v.nodi[i + 1])[::v.senso]; avanti[a] = (b, geo.metri(v.punti[i], v.punti[i + 1]), v.classe)
+    if not avanti: return []
+    for v in vie_strada:
+        for i in range(len(v.nodi) - 1):
+            a, b = v.nodi[i], v.nodi[i + 1]; l = geo.metri(v.punti[i], v.punti[i + 1])
+            if v.senso >= 0: archi.setdefault(a, []).append((b, l, v, i, 1))
+            if v.senso <= 0: archi.setdefault(b, []).append((a, l, v, i, -1))
+    out = []
+    for inizio in set(avanti) - {b for b, *_ in avanti.values()}:
+        n, lungo, classi, visti = inizio, 0.0, set(), set()
+        while n in avanti and n not in visti: visti.add(n); n, l, c = avanti[n]; lungo += l; classi.add(c)
+        if lungo < 50: continue
+        costo, da, coda = {n: 0.0}, {}, [(0.0, n)]                      # il ritorno più corto sulla stessa strada
+        while coda:
+            d, x = heapq.heappop(coda)
+            if x == inizio: break
+            if d > costo[x]: continue
+            for y, l, v, i, s in archi.get(x, ()):
+                if d + l < costo.get(y, 1.5 * lungo + 300): costo[y] = d + l; da[y] = (x, v, i, s); heapq.heappush(coda, (d + l, y))
+        x, giro = inizio, []
+        while x in da and x != n: x, v, i, s = da[x]; giro.append((v, i, s))
+        if not giro or x != n: continue
+        # il divieto comincia o finisce a metà del senso unico: il ritorno passerebbe anche dal pezzo libero, oltre i due capi
+        p, q = dove[inizio], dove[n]; k = math.cos(math.radians(p[1])); ux, uy = (q[0] - p[0]) * k, q[1] - p[1]; u = math.hypot(ux, uy)
+        oltre = [((z[0] - p[0]) * k * ux + (z[1] - p[1]) * uy) / u * 111195 for v, i, _ in giro for z in v.punti[i:i + 2]] if u else [-1e9]
+        if min(oltre) < -60 or max(oltre) > u * 111195 + 60: continue
+        for v, i, s in giro:
+            if v.senso and v.classe in classi and not v.tag.get("junction") and (v.id, i) not in coperti: coperti.add((v.id, i)); out.append((v, i, s))
+    return out
 
 
 def dogane(pbf):
@@ -537,6 +576,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
     for r in divieti:
         if not r["linee"]: righe.append((r, "non collocato", 0, 0, "", "")); continue
         cop, presi, tot = rete.copri(r)
+        if r.get("_km") and not r["verso"]: cop += altro_senso(cop, [v for x in (sigla(r["strada"]), *parenti(sigla(r["strada"]))) for v in per.get(x, ())])
         if r["tipo"] == "massa" and r["eccetto"] == "non detto" and not r["verso"] and "km" not in r:
             m = [(geo.metri(v.punti[i], v.punti[i + 1]), v.tag.get("bridge") not in (None, "no")) for v, i, _ in cop]
             if m and sum(a for a, b in m if b) > .5 * sum(a for a, b in m): r["eccetto"] = None; r["_ponte"] = True

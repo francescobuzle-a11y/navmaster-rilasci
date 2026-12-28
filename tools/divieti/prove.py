@@ -171,6 +171,26 @@ def prova_cartelli():
     cartelli.stende(f, colloca.Rete(k), colloca.sigla); assert not any(colloca.etichette({}, x, x["verso"]) for x in f), f
 
 
+def prova_altro_senso():
+    """DN14 a Sibiu, 28/12/2026: in centro la statale si divide in due vie a senso unico lontane 150 m, e il divieto sta su tutte e due."""
+    sud = via(1, [(i, (9.0, 60.0 + i * 50 * M)) for i in range(5)], highway="primary", ref="DN14")
+    est = via(2, [(4, (9.0, 60.0 + 200 * M))] + [(20 + i, (9.003, 60.0 + (250 + i * 50) * M)) for i in range(9)] + [(40, (9.0, 60.0 + 700 * M))], highway="primary", ref="DN14", oneway="yes")
+    ovest = via(3, [(40, (9.0, 60.0 + 700 * M))] + [(60 - i, (8.997, 60.0 + (650 - i * 50) * M)) for i in range(9)] + [(4, (9.0, 60.0 + 200 * M))], highway="primary", ref="DN14", oneway="yes")
+    nord = via(4, [(40, (9.0, 60.0 + 700 * M)), (41, (9.0, 60.0 + 900 * M))], highway="primary", ref="DN14")
+    tutta = [(v, i, 1) for v in (sud, est, nord) for i in range(len(v.nodi) - 1)]
+    f = lambda c, *v: {(x.id, i) for x, i, _ in colloca.altro_senso(c, list(v))}
+    assert f(tutta, sud, est, ovest, nord) == {(3, i) for i in range(len(ovest.nodi) - 1)}
+    assert f(tutta, sud, est, nord) == set() and f([(sud, 0, 1)], sud, est, ovest, nord) == set()      # senza l'altra via, o senza sensi unici
+    assert f(tutta + [(ovest, i, -1) for i in range(len(ovest.nodi) - 1)], sud, est, ovest, nord) == set()   # già coperta
+    # sulle due rive di un fiume, a 70 m, e unite solo da un'altra strada: vale per i divieti dati coi km, non per la linea di una fonte che dice il suo lato
+    riva = lambda k, x, su: via(k, [(k * 100 + i, (x, 60.0 + (i if su else 10 - i) * 50 * M)) for i in range(11)], highway="primary", ref="DN14", oneway="yes")
+    g = lambda **k: {v.id for v in (q[0] for q in colloca.Rete([riva(5, 9.0, False), riva(6, 9.00125, True), riva(7, 9.0025, True)]).copri({"tipo": "massa", "t": 3.5, "eccetto": "non detto", "strada": "DN14", "verso": 0, "linee": [[(9.0, 60.0 + 50 * M), (9.0, 60.0 + 450 * M)]], **k})[0])}
+    assert g(_km=True) == {5, 6} and g() == {5}, (g(_km=True), g())
+    # il divieto finisce o comincia a metà della via: il resto è libero, e l'altro senso non si tocca
+    assert f([x for x in tutta if x[0] is sud or x[0] is est and x[1] < 5], sud, est, ovest, nord) == set()
+    assert f([x for x in tutta if x[0] is nord or x[0] is est and x[1] > 5], sud, est, ovest, nord) == set()
+
+
 def prova_altra_strada():
     """Norvegia, 28/12/2026: la linea di una stradina che corre accanto alla statale non deve finire sulla statale."""
     n = lambda base, x, da, a: [(base + i, (x, 60.0 + i * 50 * M)) for i in range(da, a + 1)]
