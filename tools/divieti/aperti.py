@@ -314,7 +314,8 @@ def norvegia(leggi):
     def suo(r):
         x, y = int(r["punto"][0] / .05), int(r["punto"][1] / .02)
         return any(abs(m - r["m"]) < .15 and geo.metri(p, r["punto"]) < 1500 for a in (-1, 0, 1) for b in (-1, 0, 1) for p, m in celle.get((x + a, y + b), ()))
-    out["no-cartelli"] = ([r for r in out["no-cartelli"][0] if r["tipo"] != "altezza" or not suo(r)], out["no-cartelli"][1]); return out
+    rr, ss = out["no-cartelli"]; via = {r["id"] for r in rr if r["tipo"] == "altezza" and suo(r)}
+    out["no-cartelli"] = ([r for r in rr if r["id"] not in via], ss + [f"{i}: lo dice già l'ostacolo" for i in sorted(via)]); return out
 
 
 # ---------------------------------------------------------------- Estonia, Lettonia, Lituania

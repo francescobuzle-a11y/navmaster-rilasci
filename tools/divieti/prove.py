@@ -103,6 +103,15 @@ def prova_unisci():
     assert len(d["divieti"]) == 10 and "AVVISO" in n[0]                               # dimezzato: non si crede
     d, n = raccogli.unisci("p", {"a": ([A(i) for i in range(1, 11)] + [{"id": "a:99", "fonte": "a"}], [])}, prima, "oggi")
     assert {r["id"] for r in d["divieti"]} == {f"a:{i}" for i in range(1, 11)} and "1 nuovi, 1 tolti" in n[0], n
+    # regole di lettura cambiate apposta: il calo si crede, se le righe scartate ci sono; la volta dopo la protezione torna
+    raccogli.REGOLE["a"] = 2
+    try:
+        assert len(raccogli.unisci("p", {"a": ([A(0)], ["x"])}, prima, "oggi")[0]["divieti"]) == 10                       # mancano anche le scartate: elenco rotto
+        assert len(raccogli.unisci("p", {"a": ([], ["x"] * 10)}, prima, "oggi")[0]["divieti"]) == 10
+        d, n = raccogli.unisci("p", {"a": ([A(i) for i in range(3)], ["x"] * 7)}, prima, "oggi"); assert len(d["divieti"]) == 3 and d["fonti"]["a"]["regole"] == 2, (d, n)
+        assert len(raccogli.unisci("p", {"a": ([A(0)], ["x"] * 9)}, d, "poi")[0]["divieti"]) == 3
+        assert raccogli.unisci("p", {"a": raccogli.Illeggibile("giù")}, prima, "oggi")[0]["fonti"]["a"].get("regole") is None
+    finally: del raccogli.REGOLE["a"]
 
 
 def prova_archivio():
