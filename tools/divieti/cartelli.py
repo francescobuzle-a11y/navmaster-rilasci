@@ -56,11 +56,25 @@ class Incroci:
         m = min(scelte, key=lambda x: x[:4]); return (m[4], m[2], m[3]), incrocio
 
 
-NUMERATA = re.compile(r"[ANRBE]\d+[A-Z]?|\d{3,4}")
+NUMERATA = re.compile(r"[ANRBE]\d+[A-Z]?|\d{1,4}")
 GRANDI = ("motorway", "trunk", "primary")
 # il motore questi li applica senza deroghe: un cartello attaccato alla strada sbagliata la chiuderebbe a tutti. Su una
 # strada grande, da soli, non bastano: vanno fra quelli da verificare (E16 a Stalheim: i «10 m» sono della strada vecchia)
 DURI = ("altezza", "lunghezza", "larghezza", "asse")
+
+
+NUMERO = re.compile(r"[A-Z]{0,3}\d+[A-Z]?")
+
+
+def numerata(v): return any(NUMERATA.fullmatch(s) for s in v.sigle)
+
+
+def altra(minore, strada, v, duro):
+    """La fonte dice quale strada è, e v di sicuro è un'altra: ha un altro numero, o è una strada grande."""
+    if minore: return numerata(v) or duro and v.classe in GRANDI
+    # senza nome, mai su un'autostrada: a Varna i 3,4 m del sottopasso di Via del Paese erano finiti su 410 m di A22, che ci passa sopra
+    if not strada and v.classe == "motorway": return True
+    return bool(NUMERO.fullmatch(strada)) and (numerata(v) and (duro or v.classe in GRANDI) or duro and v.classe in GRANDI)
 
 
 def aggancia(r, griglia, sigla):
@@ -68,7 +82,7 @@ def aggancia(r, griglia, sigla):
     m = None; mia = sigla(r.get("strada"))
     for d, t, a, b, (v, i) in griglia.vicini(tuple(r["punto"]), VICINO_M):
         if v.classe == "motorway" and mia not in v.sigle: continue                       # un cartello sulla complanare non chiude l'autostrada
-        if r.get("minore") and any(NUMERATA.fullmatch(s) for s in v.sigle): continue
+        if r.get("minore") and numerata(v): continue
         q = rotta(a, b); versi = [w for w in (1, -1) if not v.senso or v.senso == w]
         if r.get("rotta") is not None: versi = [w for w in versi if scarto(q if w > 0 else q + 180, r["rotta"]) < 50]
         if not versi: continue

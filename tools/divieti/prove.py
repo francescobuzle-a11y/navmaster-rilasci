@@ -143,6 +143,30 @@ def prova_cartelli():
     cartelli.stende(f, colloca.Rete(k), colloca.sigla); assert not any(colloca.etichette({}, x, x["verso"]) for x in f), f
 
 
+def prova_altra_strada():
+    """Norvegia, 28/12/2026: la linea di una stradina che corre accanto alla statale non deve finire sulla statale."""
+    n = lambda base, x, da, a: [(base + i, (x, 60.0 + i * 50 * M)) for i in range(da, a + 1)]
+    e39 = lambda **k: via(1, n(0, 9.0, 0, 20), highway="trunk", ref="E 39", **k)
+    r = lambda **k: {"tipo": "lunghezza", "m": 12.4, "eccetto": None, "verso": 0, "linee": [[(9.0001, 60.0 + 100 * M), (9.0001, 60.0 + 400 * M)]], **k}
+    su = lambda x, *v: {q[0].id for q in colloca.Rete(list(v)).copri(x)[0]}
+    assert su(r(minore=True), e39()) == set() and su(r(strada="5402"), e39()) == set() and su(r(strada="E39"), e39()) == {1}
+    assert su(r(minore=True, tipo="massa", t=32), e39()) == set() and su(r(strada="5402", tipo="massa", t=32), e39()) == set()
+    # senza nome: sulla statale resta solo se corre per la maggior parte su quella
+    lato = via(2, [(7, (9.0, 60.0 + 350 * M)), (901, (9.0, 60.0 + 351 * M)), (900, (9.006, 60.0 + 900 * M))], highway="unclassified")
+    assert su(r(), e39()) == {1}      # una strada senza nome che corre tutta sulla statale è la statale
+    y = r(linee=[[(9.0, 60.0 + 300 * M), (9.0, 60.0 + 350 * M), (9.006, 60.0 + 900 * M)]]); assert su(y, e39(), lato) == {2}, su(y, e39(), lato)
+    # Varna: il sottopasso di 50 m, quasi parallelo, non chiude l'A22
+    a22 = via(3, n(0, 9.0, 0, 20)[::8], highway="motorway", ref="A22", oneway="yes")
+    for t in ({"tipo": "altezza", "m": 3.4}, {"tipo": "massa", "t": 20}): assert su(r(linee=[[(9.0, 60.0 + 100 * M), (9.00025, 60.0 + 150 * M)]], **t), a22) == set()
+    ss = via(4, n(0, 9.0, 0, 20)[::8], highway="primary", ref="SS12")
+    assert su(r(tipo="altezza", m=3.4, linee=[[(9.0, 60.0 + 100 * M), (9.0, 60.0 + 150 * M)]]), ss) == set() and su(r(linee=[[(9.0, 60.0), (9.0, 60.0 + 390 * M)]]), ss) == {4}
+    assert su(r(strada="SS12", tipo="altezza", m=3.4, linee=[[(9.0, 60.0 + 100 * M), (9.0, 60.0 + 150 * M)]]), ss) == {4}
+    rif = lambda f, a, b, arm=False: {"kortform": f, "strekning": {"arm": arm, "fra_meter": a, "til_meter": b}}
+    assert aperti.nvdb_strada([rif("EV39 S1D1 m0-900", 0, 900)]) == ("E39", False) and aperti.nvdb_strada([rif("FV5402 S1D1", 0, 9)]) == ("5402", False)
+    assert aperti.nvdb_strada([rif("EV16 S14D50 m0-5", 0, 5), rif("EV16 S14D50 m5-1926", 5, 1926, True)]) == (None, True)
+    assert aperti.nvdb_strada([rif("KV6000 S1D1", 0, 123)]) == (None, True) and aperti.nvdb_strada([]) == (None, False)
+
+
 def prova_aperti():
     assert aperti.cifra("+3.,5t") == 3.0 or aperti.cifra("3,5t") == 3.5; assert aperti.cifra("Onleesbaar") is None
     assert aperti.limite("massa", 44) is None and aperti.limite("altezza", 4.5) is None and aperti.limite("asse", 8) == {"tipo": "asse", "t": 8}

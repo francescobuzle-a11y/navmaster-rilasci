@@ -234,7 +234,8 @@ class Rete:
 
     def copri(self, r):
         """I tratti di strada sotto la linea del divieto: {via: {tratto: quota di linea nel verso della via}} e i metri della linea coperti."""
-        strada = sigla(r.get("strada")); nomi = {strada, *parenti(strada)} - {""}; osm = r.get("osm") if r.get("osm") in self.ids else None; tutti, presi = {}, 0.0; tot = 0.0
+        strada = sigla(r.get("strada")); nomi = {strada, *parenti(strada)} - {""}; osm = r.get("osm") if r.get("osm") in self.ids else None; tutti, presi = {}, 0.0; tot = 0.0; duro = r["tipo"] in cartelli.DURI
+        anonima = not osm and "km" not in r and "punto" not in r and not cartelli.NUMERO.fullmatch(strada)      # una linea che non dice di che strada è
         for linea in r["linee"]:
             for a, b in zip(linea, linea[1:]):
                 l = geo.metri(a, b)
@@ -249,6 +250,8 @@ class Rete:
                         if abs(co) < .8: continue
                         stessa = bool(nomi & v.sigle) if not osm else v.id == osm
                         if not stessa and troppo(r, v, d): continue
+                        # la fonte dice quale strada è: su un'altra col suo numero non va. Norvegia, 28/12/2026: i 12,4 m delle stradine accanto alla E6 e alla E39 le chiudevano ai bilici
+                        if not stessa and cartelli.altra(r.get("minore"), strada, v, duro): continue
                         if d > (LARGO_STESSA if stessa else LARGO_LINEA): continue
                         vicini.append((not stessa, d + (12 if v.classe in MINORI else 0) + (8 if v.tag["highway"].endswith("_link") else 0), d, v, i, co))
                     if not vicini: continue
@@ -259,11 +262,17 @@ class Rete:
                     for x in buoni:
                         v, i, co = x[3:]
                         z = tutti.setdefault(id(v), (v, {}))[1].setdefault(i, [0.0, 0.0]); z[0 if co > 0 else 1] += l / n
+        if anonima:
+            # la fonte non la chiama per numero: su una strada importante il limite resta solo se corre su quella, non se la tocca all'incrocio o le passa sotto
+            per = {}
+            for v, q in tutti.values(): k = frozenset(v.sigle) or v.id; per[k] = per.get(k, 0) + sum(map(sum, q.values()))
+            tutti = {k: (v, q) for k, (v, q) in tutti.items() if v.classe not in (*cartelli.GRANDI, "secondary") or per[frozenset(v.sigle) or v.id] >= .5 * presi}
         out = []
         for v, q in tutti.values():
             for i, (av, ind) in sorted(q.items()):
                 seg = geo.metri(v.punti[i], v.punti[i + 1])
-                if av + ind < min(seg * .5, 40, tot * .4): continue
+                # un limite duro lungo 50 m non chiude un tratto di 400 m di una strada importante
+                if av + ind < (seg * .5 if duro and anonima and v.classe in (*cartelli.GRANDI, "secondary") else min(seg * .5, 40, tot * .4)): continue
                 out.append((v, i, 1 if av >= ind else -1))
         return out, presi, tot
 
