@@ -99,6 +99,19 @@ jobs:
           HERE_DAY_FREE: ${{ vars.HERE_DAY_FREE }}
         run: gradle :app:assembleRelease --stacktrace --no-daemon
 
+      # the Android the live tests run on (Robolectric, 150 MB): fetched here with retries, because
+      # Robolectric tries once only and a stumble of the network stopped 0.1.716
+      - name: Componente delle prove (Robolectric)
+        run: |
+          V=14-robolectric-10818077-i7
+          D=$HOME/.m2/repository/org/robolectric/android-all-instrumented/$V
+          mkdir -p "$D"
+          for e in pom.sha512 pom jar.sha512 jar; do
+            curl -sSfL --retry 8 --retry-all-errors --retry-delay 5 -o "$D/android-all-instrumented-$V.$e" \
+              "https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/$V/android-all-instrumented-$V.$e" || echo "$e: ci pensa Robolectric"
+          done
+          ls -la "$D"
+
       # the rules of the free search (legal forms, synonyms, typos, the town in the query, the HERE
       # answers): pure Kotlin, a minute, no emulator; a broken rule stops the APK
       - name: Prove della ricerca
