@@ -72,6 +72,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: francescobuzle-a11y/navtud-engine
+          ssh-key: ${{ secrets.ENGINE_DEPLOY_KEY }}
+          persist-credentials: false
           ref: main
           path: engine
       - name: Motore, prove e jar per l'app

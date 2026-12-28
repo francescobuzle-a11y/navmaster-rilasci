@@ -7,7 +7,7 @@ con una chiave di sola lettura (segreto `APP_DEPLOY_KEY`) e non lo pubblicano.
 | Workflow | Cosa fa |
 |---|---|
 | `dati.yml` | mappa, POI, luoghi (OSM + Overture + Foursquare), indirizzi per Paese → release `dati-<paese>` (ogni mese) |
-| `grafo-nm.yml` | grafo del motore [navtud-engine](https://github.com/francescobuzle-a11y/navtud-engine) con i divieti ufficiali per i camion di 13 Paesi ([tools/divieti](tools/divieti/)) → `nm.tar.gz` in `dati-<paese>` |
+| `grafo-nm.yml` | grafo del motore navtud-engine con i divieti ufficiali per i camion di 13 Paesi ([tools/divieti](tools/divieti/)) → `nm.tar.gz` in `dati-<paese>` |
 | `catalogo.yml` | `dati-catalogo/catalog.json`, l'elenco dei Paesi scaricabili |
 | `autovelox.yml` | autovelox fissi e Tutor → release `autovelox` (ogni lunedì) |
 | `voti-autovelox.yml` | risposte degli autisti sugli autovelox → `voti-autovelox` (ogni 4 ore) |
