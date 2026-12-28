@@ -78,4 +78,4 @@ jobs:
           script: python3 nuova/tools/prova-aggiornamento/prova.py vecchia/app/build/outputs/apk/release/app-release.apk "$TO" shots
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: "schermate-${{ matrix.c.from }}-${{ matrix.c.ref }}-api${{ matrix.c.api }}", path: shots, retention-days: 5}
+        with: {name: "schermate-${{ matrix.c.from }}-api${{ matrix.c.api }}-${{ strategy.job-index }}", path: shots, retention-days: 5}
