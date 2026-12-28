@@ -268,6 +268,43 @@ def prova_aperti():
     (tipo, p, l), = aperti.tessera(campo(3, s), 1, 1, 0); assert tipo == 2 and p == {"id": 7} and l[0][0] == [0.0, 85.051129] and l[0][1] == [180.0, 0.0], l
 
 
+def prova_pannelli():
+    p = aperti.pannello
+    for t, v in (("200m", 200), ("m,100", 100), ("1.,2,km", 1200), ("0.5km", 500), ("OP 340m", 340), ("STOP 50m", 50), (" m,400", 400), ("200 meter,m,200", 200.2)): assert p(t) == (v, None), (t, p(t))
+    for t, v in (("5,ton", 5), ("+3.,5t", 3.5), ("+3,t,5", 3.5), ("+,5t,3.", 3.5), ("7.5", 7.5), ("+7,,,,t,5", 7.5), ("5.5", 5.5), ("12t", 12), ("Max. 3.5t", 3.5)): assert p(t) == (None, v), (t, p(t))
+    for t in ("", "UITGEZONDERD,LADEN EN LOSSEN", "Max. 3u", "PLATEAU 25m"): assert p(t) == (None, None), t
+
+
+def prova_norvegia():
+    q = aperti.sotto_cartello; u = "808 - Underskilt med annen tekst"
+    assert q("massa", 32, []) == (32, None) and q("massa", 32, [(u, "Maks 50 t ved sentrisk kjøring")]) == (50, None)
+    assert q("altezza", 3.1, [("808.341 - .... m ved sentrisk", "4,0 m ved @@ sentrisk @@ kjøring")]) == (4, None) and q("altezza", 3.2, [(u, "Høgare vogn må kjøyre sentrisk")]) is None
+    # il preavviso: il divieto è più avanti, o su un'altra strada
+    for n, t in (("802 - Avstand", ""), (u, "700 m"), (u, "Gjelder 1,2 Km framme."), (u, "Gjelder@@Carlberg@@undergang"), (u, "Gjelder tunnel ved Mydland")): assert q("altezza", 2.9, [(n, t)]) is None, t
+    for n, t in (("808.301 - Gjelder gjennomkjøring", ""), (u, "$Gjeld gjennomkjøring til Ualand St.$"), ("808.519 - Kjøring til eiendommene", ""), (u, "Køyring til eigedomane tillatt"),
+                 (u, "Gjelder ikke varelevering"), ("808.305 - Gjelder ikke kjøring til", "Gjelder ikke buss og varelevering på Langestrand")): assert q("camion", 3.5, [(n, t)]) == (3.5, "destinazione"), t
+    assert q("camion", 3.5, [(u, "Gjelder vogntog")]) == (3.5, "non detto") and q("massa", 7.5, [("808.307 - Gjelder ikke varetransport", "18-11")]) == (7.5, "destinazione")
+    # quello che non cambia niente
+    for t in ("Høgspenning Livsfare", "Gjelder ikke buss", "Berre ein bil på brua", "None", "Fare for glatt planovergang"): assert q("massa", 7.5, [(u, t)]) == (7.5, None), t
+    # il registro: il palo unisce il cartello a quello sotto; l'ostacolo vero prende il posto del preavviso
+    def og(i, wkt, palo=None, gruppo="K", via="KV12 S1D1 m5", **e):
+        return {"id": i, "egenskaper": [{"id": int(k[1:]), "verdi": v} for k, v in e.items()], "geometri": {"wkt": wkt}, "lokasjon": {"vegsystemreferanser": [{"kortform": via, "strekning": {"trafikantgruppe": gruppo}}]},
+                "relasjoner": {"foreldre": [{"vegobjekter": [palo]}]} if palo else {}}
+    p = "POINT (59.0 10.0)"; l = "LINESTRING (59.001 10.0,59.0011 10.0)"
+    seg = [og(1, p, 91, _5530="314 - Høydegrense", _1910="3,1 m"), og(2, p, 92, _5530="318.2 - Totalvektgrense", _1910="32 t"), og(3, p, 93, _5530="314 - Høydegrense", _1910="3,5 m"), og(4, p, 94, _5530="306.5 - Forbudt for lastebil")]
+    sot = [og(5, p, 91, _5530="802 - Avstand", _1910="200 m"), og(6, p, 92, _5530=u, _1910="Maks 50 t ved sentrisk kjøring"), og(7, p, 93, _5530="808.341 - .... m ved sentrisk", _1910="4,1 m ved sentrisk kjøring"), og(8, p, 94, _5530="808.301 - Gjelder gjennomkjøring")]
+    ost = [og(9, l, _5277=3.1), og(10, l, _5277=3.5), og(11, l, gruppo="G", _5277=2.2), og(12, l, via="EV16 S1D1 m5", _5277=2.7)]
+    f = lambda o: json.dumps({"objekter": o, "metadata": {"returnert": len(o)}}).encode()
+    o = aperti.norvegia(Finta(**{"no-904-0.json": f([]), "no-856-0.json": f([]), "no-913-0.json": f([]), "no-96-0.json": f(seg), "no-96s-0.json": f(sot), "no-591-0.json": f(ost)}))
+    assert [(r["id"], r["tipo"], r.get("m"), r["eccetto"]) for r in o["no-cartelli"][0]] == [("no-cartelli:4", "camion", None, "destinazione")], o["no-cartelli"]
+    assert [(r["id"], r["m"]) for r in o["no-ostacoli"][0]] == [("no-ostacoli:9", 3.1), ("no-ostacoli:10", 4.1)], o["no-ostacoli"]
+    # la galleria sotto le vie della città (Sydnes a Bergen), e il ponte sopra il sottopasso
+    v = lambda n, **t: via(n, [(n * 10, (10.0, 59.0)), (n * 10 + 1, (10.002, 59.0))], ref="12", **t)
+    r = {"id": "x", "tipo": "altezza", "m": 3.6, "eccetto": None, "verso": 0, "strada": "12", "linee": [[(10.0, 59.0), (10.002, 59.0)]]}
+    for liv, giusta in (("galleria", 2), ("sotto", 1)):
+        cop = colloca.Rete([v(1), v(2, tunnel="yes"), v(3, bridge="yes")]).copri({**r, "livello": liv})[0]; assert {x[0].id for x in cop} == {giusta}, (liv, cop)
+
+
 def prova_etichette():
     a = {"tipo": "asse", "t": 8, "eccetto": None, "verso": 0}
     assert colloca.etichette({}, a, 0) == {"maxaxleload": "8"} and colloca.etichette({}, {**a, "eccetto": "non detto"}, 0) == {}

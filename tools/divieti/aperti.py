@@ -95,6 +95,14 @@ AWV = "https://opendata.apps.mow.vlaanderen.be/opendata-geoserver/awv/wfs?servic
 FIANDRE = {"C21": "massa", "C23": "camion", "C25": "lunghezza", "C27": "larghezza", "C29": "altezza"}
 
 
+def pannello(testo):
+    """(metri, tonnellate) da un pannello fiammingo, scritto a pezzi: «m,200», «1.,2,km», «+3,t,5», «+,5t,3.»."""
+    s = piatto(testo).replace(" ", "").replace("meter", "m").replace("max.", ""); n = re.sub(r"[^\d.,]", "", s); cifre = re.sub(r"\D", "", s)
+    if not cifre or len(re.sub(r"[\d.,+]|km|ton|t|m|op|stop", "", s)) > 0: return None, None
+    if "t" in s.replace("stop", "") or "m" not in s: return None, {"35": 3.5, "53": 3.5, "75": 7.5, "57": 7.5, "55": 5.5}.get(cifre) or (float(cifre) if len(cifre) < 3 else None)
+    v = cifra(re.sub(r"[.,]+", ".", n).strip(".")); return (v * 1000 if "km" in s else v), None
+
+
 def fiandre(leggi):
     """I cartelli della Regione fiamminga, con i pannelli aggiuntivi e il verso dello stesso sostegno."""
     csv.field_size_limit(10 ** 8)
@@ -103,6 +111,11 @@ def fiandre(leggi):
     sotto = {}
     for x in tavola("be-eccetto.csv", "Borden", "propertyName=id_aanzicht,parameters", "CQL_FILTER=parameters ILIKE '%uitgez%' OR parameters ILIKE '%plaatselijk%' OR parameters ILIKE '%laden%' OR parameters ILIKE '%doorgaand%'"):
         sotto.setdefault(x["id_aanzicht"], []).append(piatto(x["parameters"]))
+    lontano, soglia = set(), {}
+    for x in tavola("be-pannelli.csv", "Borden", "propertyName=id_aanzicht,bordcode,parameters", "CQL_FILTER=bordcode IN ('GIa','GIb','Gib','GII','GII ','GVIIa')"):
+        m, t = pannello(x["parameters"])
+        if m and m >= 20: lontano.add(x["id_aanzicht"])                  # «200m»: è il preavviso, il divieto comincia più avanti
+        elif t: soglia[x["id_aanzicht"]] = t
     versi = {}; ids = sorted({x["id_aanzicht"] for x in segni if x["id_aanzicht"]})
     for i in range(0, len(ids), 3000):
         for x in tavola(f"be-versi-{i // 3000}.csv", "OpstellingenAanzichten", "propertyName=id_aanzicht,hoek,status,type,ident8,ident8_aanzicht", "CQL_FILTER=id_aanzicht IN (" + ",".join(ids[i:i + 3000]) + ")"): versi[x["id_aanzicht"]] = x
@@ -112,7 +125,8 @@ def fiandre(leggi):
         try: lon, lat = geo.LAMBERT_BELGA(float(x["locatie_x"]), float(x["locatie_y"]))
         except (ValueError, TypeError): scarti.append(f"{x['UUID']}: senza posto"); continue
         if a.get("status") not in (None, "", "ACTUEEL"): continue
-        v = 3.5 if tipo == "camion" else cifra(x["parameters"])
+        if x["id_aanzicht"] in lontano: scarti.append(f"{x['UUID']} {x['bordcode']}: preavviso"); continue
+        v = max(3.5, soglia.get(x["id_aanzicht"], 3.5)) if tipo == "camion" else cifra(x["parameters"])
         if tipo in MISURA and v and v > 25: v /= 100 if v > 100 else 10       # «350» cm, «38» dm
         lim = limite(tipo, v)
         if v is None: scarti.append(f"{x['UUID']} {x['bordcode']}: {x['parameters'][:40]!r}")
@@ -211,15 +225,42 @@ def nvdb_strada(rif):
     k = max(q, key=q.get); return (k, k is None) if q[k] > .7 * sum(q.values()) else (None, False)
 
 
-def nvdb(leggi, tipo, filtro):
-    url = NVDB + f"{tipo}?antall=1000&inkluder=egenskaper,geometri,lokasjon&srid=4326&egenskap=" + filtro.replace(" ", "%20"); n = 0; visti = set()
+def nvdb(leggi, tipo, filtro, nome=None, sopra=None):
+    """Gli oggetti di un tipo; `sopra`: solo quelli nello stesso posto di altri («96(…)»). "pali": i pali a cui un cartello è appeso."""
+    url = NVDB + f"{tipo}?antall=1000&inkluder=egenskaper,geometri,lokasjon,relasjoner&srid=4326&egenskap=" + (filtro + (f"&overlapp={sopra}" if sopra else "")).replace(" ", "%20").replace("<", "%3C"); n = 0; visti = set()
     while url and url not in visti:
-        visti.add(url); d = json.loads(leggi(f"no-{tipo}-{n}.json", url)); n += 1
+        visti.add(url); d = json.loads(leggi(f"no-{nome or tipo}-{n}.json", url)); n += 1
         for o in d["objekter"]:
             strada, minore = nvdb_strada((o.get("lokasjon") or {}).get("vegsystemreferanser", []))
-            yield o["id"], {**{e["id"]: e.get("verdi") for e in o.get("egenskaper", [])}, "dove": {"strada": strada, "minore": minore}}, wkt((o.get("geometri") or {}).get("wkt"))
+            pali = [v for f in (o.get("relasjoner") or {}).get("foreldre", []) for v in f.get("vegobjekter", [])]
+            pedoni = {(x.get("strekning") or {}).get("trafikantgruppe") for x in (o.get("lokasjon") or {}).get("vegsystemreferanser", [])} == {"G"}
+            yield o["id"], {**{e["id"]: e.get("verdi") for e in o.get("egenskaper", [])}, "dove": {"strada": strada, "minore": minore}, "pali": pali, "pedoni": pedoni}, wkt((o.get("geometri") or {}).get("wkt"))
         url = (d["metadata"].get("neste") or {}).get("href") if d["metadata"].get("returnert") else None
 
+
+
+NO_DIVIETI = " OR ".join(f"egenskap(5530)={n}" for n in (7654, 7660, 7661, 7662, 7663))
+# distanza, orario, al centro, solo transito (3), non per chi va a… (6), solo per… , testo libero
+NO_SOTTO = " OR ".join(f"egenskap(5530)={n}" for n in (7781, 7783, 12061, 7805, 12083, 16133, 7813, 12044, 12084, 16132, 12082, 12072, 12079, 12077, 9383))
+
+
+def sotto_cartello(tipo, v, sotto):
+    """Un cartello norvegese con quelli che ha sotto: (valore, deroga), o None se lì non chiude niente. Sotto un 32 t sta scritto «Maks 50 t ved sentrisk kjøring»
+    (ponte di Kjøkøysund, unica strada per le Hvaler, 28/12/2026); sotto un 3,1 m «200 m», e il sottopasso è più avanti."""
+    ecc = None
+    for codice, testo in sotto:
+        n = codice.split(" ")[0]; s = re.sub(r"[@$\s]+", " ", piatto(testo)).strip()
+        if n == "808.341" or re.search(r"sentrisk|midt i veg|middle of", s):
+            v = cifra(s)                                              # passando in mezzo alla strada ci sta di più; senza il numero non si sa quanto
+            if v is None: return None
+            continue
+        d = re.search(r"(\d+(?:[.,]\d+)?) ?(km|m)\b", s)
+        if n == "802" or d and cifra(d[1]) * (1000 if d[2] == "km" else 1) >= 20: return None                      # preavviso: il divieto comincia più avanti
+        if n in ("808.301", "808.303") or "gjennomk" in s: ecc = ecc or ("non detto" if re.search(r"ikk?j?e gjennomk", s) else "destinazione"); continue
+        if n in ("808.305", "808.307", "808.519", "808.541", "808.545") or re.search(r"(?:kj|k)[oø]y?ring til|eiendom|eigedom|varele|varetrans|vareta|renovasjon|nytte|tilbringer|adresse", s): ecc = "destinazione"; continue
+        if n == "806" or re.search(r"vogntog|over \d+ ?t", s): ecc = ecc or "non detto"; continue                       # a ore, o per i soli autotreni: non chiude del tutto
+        if n in ("808.331", "808.333") or re.search(r"\bgjeld(?:er)? (?!ikk|ogs|lastebil|kj[oø]ret)", s): return None    # «Gjelder Carlberg undergang»: vale altrove
+    return v, ecc
 
 
 def norvegia(leggi):
@@ -240,12 +281,40 @@ def norvegia(leggi):
     for i, e, l in nvdb(leggi, 913, "egenskap(12563)=21643"):
         if l: rr.append(riga("no-transito", str(i), punto=l[0][0], **e["dove"], tipo="camion", t=3.5, eccetto="destinazione", testo=e.get(11217)))
     out["no-transito"] = (rr, []); rr, ss = [], []
-    for i, e, l in nvdb(leggi, 96, "egenskap(5530)=7654 OR egenskap(5530)=7660 OR egenskap(5530)=7661 OR egenskap(5530)=7662 OR egenskap(5530)=7663"):
+    sotto, centro = {}, []
+    for _, e, _ in nvdb(leggi, 96, NO_SOTTO, "96s", f"96({NO_DIVIETI})"):
+        for p in e["pali"]: sotto.setdefault(p, []).append((e.get(5530) or "", str(e.get(1910) or "")))
+    for i, e, l in nvdb(leggi, 96, NO_DIVIETI):
         c = (e.get(5530) or "")[:5]; tipo = {"306.5": "camion", "314 -": "altezza", "316 -": "lunghezza"}.get(c, "massa"); v = 3.5 if tipo == "camion" else cifra(str(e.get(1910) or ""))
         if v is None or not l: ss.append(f"{i} {c} {e.get(1910)!r}"); continue
-        lim = limite(tipo, v)
-        if lim: rr.append(riga("no-cartelli", str(i), punto=l[0][0], **e["dove"], eccetto=None, solo_camion=c == "318.2", testo=str(e.get(1910) or "")[:60], **lim))
-    out["no-cartelli"] = (rr, ss); return out
+        ss_ = [x for p in e["pali"] for x in sotto.get(p, ())]; q = sotto_cartello(tipo, v, ss_)
+        if tipo == "altezza":
+            m = [cifra(t) for n, t in ss_ if n.startswith("808.341") or "sentrisk" in t.lower()]
+            if m: centro.append((l[0][0], v, m[0]))
+        if not q: ss.append(f"{i} {c} {e.get(1910)!r} con «{'; '.join(t or n for n, t in ss_)[:80]}»: non vale lì"); continue
+        lim = limite(tipo, q[0])
+        if lim: rr.append(riga("no-cartelli", str(i), punto=l[0][0], **e["dove"], eccetto=q[1], solo_camion=c == "318.2", testo=str(e.get(1910) or "")[:60], **lim))
+    out["no-cartelli"] = (rr, ss); rr, ss = [], []
+    # gli ostacoli veri, al loro posto: i cartelli d'altezza con la distanza sotto ne sono solo il preavviso
+    for i, e, l in nvdb(leggi, 591, "egenskap(5277)<=4.2"):
+        l = [x for x in l if len(x) > 1]; v = e.get(5277); nota = piatto(str(e.get(5285) or ""))
+        if not l or e["pedoni"] or re.search(r"sykkel|fortau|ikke skilt|gaml|sentrisk", nota): continue
+        q = [a for p, b, a in centro if abs(b - v) < .05 and geo.metri(p, l[0][0]) < 1500]
+        if q and q[0] is None: continue
+        # la E16 alta 2,7 m non esiste: è la stradina che le passa sopra o sotto
+        if e["dove"]["strada"] and not e["dove"]["minore"] and re.match(r"E?\d{1,2}$", e["dove"]["strada"]) and v < 4: ss.append(f"{i} {e['dove']['strada']} {v} m: troppo basso per una strada grande"); continue
+        lim = limite("altezza", q[0] if q else v)
+        # Sydnes a Bergen (28/12/2026): l'altezza della galleria finiva sulle vie della città che le stanno sopra
+        dove = {"Tunnel": "galleria", "Undergang/Bru": "sotto"}.get(e.get(5270))
+        if lim: rr.append(riga("no-ostacoli", str(i), linee=l, **e["dove"], livello=dove, testo=str(e.get(5778) or "")[:60], **lim))
+    out["no-ostacoli"] = (rr, ss)
+    # il cartello d'altezza vicino al suo ostacolo non aggiunge niente, e fra due cartelli lontani chiuderebbe anche le case in mezzo
+    noti = [(p, r["m"]) for r in rr for q in r["linee"] for p in (q[0], q[-1])]; celle = {}
+    for p, m in noti: celle.setdefault((int(p[0] / .05), int(p[1] / .02)), []).append((p, m))
+    def suo(r):
+        x, y = int(r["punto"][0] / .05), int(r["punto"][1] / .02)
+        return any(abs(m - r["m"]) < .15 and geo.metri(p, r["punto"]) < 1500 for a in (-1, 0, 1) for b in (-1, 0, 1) for p, m in celle.get((x + a, y + b), ()))
+    out["no-cartelli"] = ([r for r in out["no-cartelli"][0] if r["tipo"] != "altezza" or not suo(r)], out["no-cartelli"][1]); return out
 
 
 # ---------------------------------------------------------------- Estonia, Lettonia, Lituania
