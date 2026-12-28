@@ -277,6 +277,17 @@ def prova_aperti():
     (tipo, p, l), = aperti.tessera(campo(3, s), 1, 1, 0); assert tipo == 2 and p == {"id": 7} and l[0][0] == [0.0, 85.051129] and l[0][1] == [180.0, 0.0], l
 
 
+def prova_gip():
+    import gip
+    f = lambda d, e: gip.sensi({"TRUCK_RESTRICTION_DIRECTION": d}, {"EDGE_DIRECTION": e})
+    assert f("1", "1") == (1,) and f("1", "0") == (-1,) and f("2", "1") == (1, -1) == f("2", "0")
+    import gzip; r = [x for x in json.load(gzip.open(os.path.join(os.path.dirname(os.path.abspath(raccogli.__file__)), "at-gip.json.gz")))["divieti"] if x["codice"].startswith("AT4_BR_B156")]
+    assert r and all(x["verso"] == 0 for x in r)                      # B156 fra Lamprechtshausen e Braunau
+    # l'elenco del Land non ha tutte le strade: quelle che gli mancano restano dall'archivio nazionale
+    n = lambda *alta: {x.get("strada") for x in raccogli.austria_gip(set(alta))[0] if "AT4_BR_" in x["testo"]}
+    assert {"B156", "B147", "L505", "B148"} <= n() and "B148" not in n("B148") and {"B156", "B147", "L505"} <= n("B148")
+
+
 def prova_pannelli():
     p = aperti.pannello
     for t, v in (("200m", 200), ("m,100", 100), ("1.,2,km", 1200), ("0.5km", 500), ("OP 340m", 340), ("STOP 50m", 50), (" m,400", 400), ("200 meter,m,200", 200.2)): assert p(t) == (v, None), (t, p(t))

@@ -76,6 +76,12 @@ def tratti(f, z, voluti):
     return link
 
 
+def sensi(divieto, legame):
+    """I sensi vietati su un tratto. TRUCK_RESTRICTION_DIRECTION usa LUT_DIRECTION del manuale GIP (0 contro, 1 nel verso, 2 tutti e due): l'Alta Austria
+    e parte di Vienna scrivono 2 e nominano ogni tratto una volta sola; il 28/12/2026 la B156 era vietata solo verso nord."""
+    return (1, -1) if divieto["TRUCK_RESTRICTION_DIRECTION"] == "2" else (1,) if legame["EDGE_DIRECTION"] == "1" else (-1,)
+
+
 def main():
     q = sys.argv[1] if len(sys.argv) > 1 else None; f = z = None
     def testo(n):
@@ -95,7 +101,7 @@ def main():
         link = tratti(f, z, {l["LINK_ID"].encode() for l in legami})
         if p: json.dump(link, open(p, "w", encoding="utf8"), ensure_ascii=False)
     versi = {}
-    for l in legami: versi.setdefault((l["REFERENCE_OBJECT_ID"], l["LINK_ID"]), set()).add(1 if l["EDGE_DIRECTION"] == "1" else -1)
+    for l in legami: versi.setdefault((l["REFERENCE_OBJECT_ID"], l["LINK_ID"]), set()).update(sensi(divieti[l["REFERENCE_OBJECT_ID"]], l))
     out = {}
     for (d, k), v in versi.items():
         if k in link and None not in link[k]["linea"]:

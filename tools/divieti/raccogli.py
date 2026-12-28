@@ -193,13 +193,14 @@ def austria_alta(leggi):
 
 
 def austria_gip(alta):
-    """L'archivio nazionale GIP, che gip.py ha già ridotto in at-gip.json.gz; le strade statali dell'Alta Austria le dà meglio `alta`."""
+    """L'archivio nazionale GIP, che gip.py ha già ridotto in at-gip.json.gz. `alta`: le strade che l'elenco dell'Alta Austria dà già, e meglio. Non le ha
+    tutte: B147, B156 e L505 del distretto di Braunau (ordinanze del 27/04/2020, 7,5 t nei due sensi) ci mancavano il 28/12/2026."""
     q = os.path.join(os.path.dirname(os.path.abspath(__file__)), "at-gip.json.gz")
     if not os.path.exists(q): raise Illeggibile("manca at-gip.json.gz")
     out, scarti = [], []
     for r in json.load(gzip.open(q))["divieti"]:
         n = piatto(r["nome"])
-        if alta and r["codice"].startswith("AT4") and re.fullmatch(r"[BL]\d+[a-z]?", r["strada"] or ""): continue
+        if r["codice"].startswith("AT4") and r["strada"] in alta: continue
         if re.search(r"zeitlich|nachtfahr|sommer|winter|\buhr\b", n): scarti.append(r["nome"]); continue
         t = re.search(r"(?:uber|mehr als|>|gesamtgewicht von)\s*([\d,]+)\s?t", n); t = numero(t[1]) if t else {1: 3.5, 2: 7.5}.get(r["classe"])
         out.append(riga("gip", r["id"], strada=r["strada"], t=t, tipo="massa" if t else "camion", linee=r["linee"], verso=r["verso"], eccetto="destinazione", solo_camion=bool(t), testo=f"{r['codice']} {r['nome']}"[:170]))
@@ -210,7 +211,7 @@ def austria(leggi):
     esito = {}
     try: esito["ooe"] = austria_alta(leggi)
     except (Illeggibile, ValueError, KeyError) as e: esito["ooe"] = Illeggibile(str(e))
-    try: esito["gip"] = austria_gip(not isinstance(esito["ooe"], Exception))
+    try: esito["gip"] = austria_gip(set() if isinstance(esito["ooe"], Exception) else {r["strada"] for r in esito["ooe"][0]} | {s.split()[0] for s in esito["ooe"][1]})      # anche le scartate: L1186 vale a ore
     except Illeggibile as e: esito["gip"] = e
     return esito
 
