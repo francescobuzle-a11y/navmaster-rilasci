@@ -1,0 +1,32 @@
+# Mette nella release di una versione già pubblicata lo stesso APK anche col nome NavTud-N.apk, quello da
+# dare alle persone. Il file NavMaster-N.apk resta: è quello che scaricano i tablet per aggiornarsi.
+name: Nome dell'APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: "Versioni separate da uno spazio (es. 716 717)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  copia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSIONS: ${{ inputs.versions }}
+    steps:
+      - run: |
+          set -euo pipefail
+          for n in $VERSIONS; do
+            [[ "$n" =~ ^[0-9]+$ ]]
+            gh release download "app-$n" -p "NavMaster-$n.apk"
+            cp "NavMaster-$n.apk" "NavTud-$n.apk"
+            gh release upload "app-$n" "NavTud-$n.apk"
+            sha256sum *-"$n".apk
+          done
