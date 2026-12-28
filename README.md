@@ -12,7 +12,7 @@ con una chiave di sola lettura (segreto `APP_DEPLOY_KEY`) e non lo pubblicano.
 | `autovelox.yml` | autovelox fissi e Tutor → release `autovelox` (ogni lunedì) |
 | `voti-autovelox.yml` | risposte degli autisti sugli autovelox → `voti-autovelox` (ogni 4 ore) |
 | `stato-valichi.yml` | confini chiusi o da evitare, dalle fonti ufficiali ([tools/confini](tools/confini/)) → release `stato-valichi` (ogni ora) |
-| `app.yml` | APK → release `app-N` (N = numero del run + 600) |
+| `app.yml` | APK → release `app-N` (N = numero del run + 687) |
 
 ## Licenze dei dati
 
