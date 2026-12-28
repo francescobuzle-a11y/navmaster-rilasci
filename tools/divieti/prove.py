@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Le prove della raccolta dei divieti, senza rete: lettori su righe vere accorciate, righello su una strada inventata,
 e il giro completo su una mappa piccola. Uso: prove.py (serve pyosmium)."""
-import json, os, sys, tempfile
+import json, os, re, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import aperti, cartelli, colloca, geo, raccogli
+import aperti, cartelli, colloca, geo, raccogli, zone
 
 M = 1 / 111195.0        # un metro in gradi di latitudine
 
@@ -313,6 +313,42 @@ def prova_rammenda():
     assert f([x for x in tutti if x[1] != 5], duri={(1, 5)}) == {(2, 0), (2, 1)}                                            # lì un altro divieto ufficiale non ha deroghe
     lunga = via(4, [(30, (13.2, 47.4 + 600 * M)), (950, (13.2, 47.4 + 700 * M))], ref="B159", hgv="no"); assert f(tutti, vv=[b, lunga]) == set()
     aperta = via(5, n(30, 31), ref="B159"); assert f(tutti, vv=[b, aperta]) == set() and f([]) == set()
+
+
+def prova_zone():
+    """La Felbertauernstraße lascia passare chi va nel distretto di Zell am See: da Lienz a Mittersill il 40 t girava per 239 km (28/12/2026)."""
+    e = lambda tag, *v: colloca.etichetta_zone(tag, list(v)); zell = {"Z": ["AT-506"], "Q": ["AT-506"]}; z = lambda verso, t, zona, g="a": (verso, t, g if zona else "", zona)
+    assert e({}, z(1, 7.5, zell)) == "1 7.5 ZQ:AT-506"
+    assert e({}, z(0, 7.5, None)) is None and e({"maxweight": "3.5"}, z(0, 7.5, None)) is None                                 # senza zone niente etichetta
+    assert e({}, z(1, 7.5, zell), z(0, 3.5, None)) == "0 3.5 -|1 7.5 ZQ:AT-506"                                                # due divieti: valgono tutti e due
+    assert e({}, z(1, 7.5, {"Z": ["AT-70917"]}), z(1, 7.5, {"Q": ["AT-70917"]})) == "1 7.5 ZQ:AT-70917"                       # lo stesso scritto due volte
+    assert e({}, z(1, 7.5, {"Z": ["AT-1"]}), z(1, 7.5, {"Q": ["AT-2"]})) == "1 7.5 Z:AT-1/Q:AT-2"
+    assert e({}, z(1, 7.5, {"Z": ["AT-1"]}), z(1, 7.5, {"Z": ["AT-2"]}, "b")) == "1 7.5 Z:AT-1|1 7.5 Z:AT-2"                  # due divieti diversi: non si sommano
+    due = z(1, 7.5, zell), z(-1, 7.5, zell)
+    assert e({"maxweightrating:hgv": "7.5"}, *due) == e({}, *due) == "-1 7.5 ZQ:AT-506|1 7.5 ZQ:AT-506"                        # il limite della mappa è questo
+    assert e({"maxweight": "12"}, *due) == "-1 7.5 ZQ:AT-506|0 12 -|1 7.5 ZQ:AT-506"                                          # questo è un altro: un ponte
+    assert e({"maxweight": "7.5"}, due[0]) == "-1 7.5 -|1 7.5 ZQ:AT-506" and e({"hgv": "no"}, due[0]) == "-1 0 -|1 7.5 ZQ:AT-506"
+    assert e({"hgv": "destination"}, *due) == e({}, *due) and e({"maxweight:backward": "3.5"}, *due).startswith("-1 3.5 -|")
+    v = via(1, [(0, (13, 47)), (1, (13.01, 47))], ref="B108"); r = {"tipo": "massa", "t": 7.5, "eccetto": "destinazione", "zona": zell, "gruppo": "a"}
+    for q in (r, {**r, "orari": "22:00-05:00"}, {**r, "_verifica": True}, {**r, "tipo": "altezza"}, {**r, "eccetto": "non detto"}): colloca.segna_zona(v, 0, q, 1)
+    assert v.zone == {0: [(1, 7.5, "a", zell), (1, 7.5, "", None)]}                                                           # solo i divieti di peso; senza deroga certa, senza zona
+
+    dati = raccogli.at_zone(); f = lambda t: zone.zona(dati, t); usate = {c for d in ("testi", "inizi") for x in dati[d].values() for y in x.values() for c in y}
+    assert usate == set(dati["zone"]) and all(re.fullmatch(r"AT-\d(\d\d(\d\d)?)?|DE-09(\d{3}(\d{3})?)?", c) for c in usate)
+    assert all(a[0] == a[-1] and len(a) > 3 for x in dati["zone"].values() for p in x["poligoni"] for a in p)
+    def dentro(c, x, y):
+        n = False
+        for a in (a for p in dati["zone"][c]["poligoni"] for a in p):
+            for (x1, y1), (x2, y2) in zip(a, a[1:]): n ^= (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+        return n
+    assert dentro("AT-506", 12.482, 47.281) and not dentro("AT-506", 12.769, 46.829) and dentro("AT-707", 12.769, 46.829)       # Mittersill, Lienz
+    assert dentro("AT-50404", 13.2196, 47.4165) and dentro("AT-5", 13.044, 47.8) and dentro("DE-09", 11.576, 48.137) and not dentro("DE-09172116", 12.877, 47.725)
+    assert "AT-506" in f("ZE - Felbertauernstraße ausgenommen Ziel- und Quellverkehr: Bez: Zell/See  / Bayern: Berchtesgaden, Traunstein")["Q"]
+    assert f("KB LKW Ausnahme Bezirke Kitzbühel und div. Gemeinden in Kufstein Zielverkehr") == {"Z": ["AT-704"]}
+    # quello che restringe o non nomina non dà zone
+    for t in ("KB LKW Ausnahme div. Bezirke Zielverkehr", "BL LKW Ausnahme südlich B10 Zielverkehr", "MD LKW Ausnahme Guntramsdorf", "JO - B159 ausgenommen Ziel- und Quellverkehr: Gemeinde: Werfen (Ortsteile: Sulzau, Tenneck, Imlau, Werfen)",
+              "SV - B94 ausgenommen Zielverkehr: Gem: insgesamt 18 Gemeinden entlang der B94", "BN LKW Ausnahme Zielverkehr Alland,Baden und Heiligenkreuz zeitl. Beschränkung", "", None): assert f(t) is None, t
+    assert not any(re.search(r"\bdiv\b|lich (?:der|von|b)|entlang|ortsteil|zeitl|\bkg\b", t.lower()) for t, x in dati["testi"].items() if "div. Gemeinden" not in t)
 
 
 def prova_gip():

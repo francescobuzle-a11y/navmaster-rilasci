@@ -51,14 +51,14 @@ def sigla(s):
 
 
 class Via:
-    __slots__ = ("id", "nodi", "punti", "tag", "sigle", "classe", "senso", "coperti")
+    __slots__ = ("id", "nodi", "punti", "tag", "sigle", "classe", "senso", "coperti", "zone")
 
     def __init__(self, id, nodi, punti, tag):
         self.id, self.nodi, self.punti, self.tag = id, nodi, punti, tag
         self.sigle = sigle(tag.get("ref")) | sigle(tag.get("nat_ref")) | sigle(tag.get("old_ref") if "ref" not in tag else None)
         self.classe = tag["highway"].replace("_link", "")
         o = tag.get("oneway", ""); self.senso = 1 if o in ("yes", "1", "true") or tag.get("junction") == "roundabout" or self.classe == "motorway" and o != "no" else -1 if o == "-1" else 0
-        self.coperti = {}
+        self.coperti, self.zone = {}, {}
 
 
 # ---------------------------------------------------------------- il righello di una strada
@@ -471,6 +471,42 @@ def scrivi_eccezioni(c, r):
     if t not in (x.split()[0] for x in v): c["nm:except"] = "|".join(v + [f"{t} {','.join(e)}"])
 
 
+def segna_zona(v, i, r, verso):
+    """Il divieto r sul pezzo i, con la zona della sua deroga se il testo la dice."""
+    if r["tipo"] not in ("massa", "camion") or r.get("orari") or r.get("_verifica"): return
+    t = r.get("t") or 0; t = t if r["tipo"] == "massa" or t > 3.5 else 0; z = r.get("zona") if r["eccetto"] == "destinazione" else None
+    v.zone.setdefault(i, []).append((verso, t, r["gruppo"] if z else "", z))
+
+
+def altri_pesi(tag):
+    """I limiti di peso che la mappa ha già: (verso, tonnellate)."""
+    for k in ("maxweight", "maxweightrating", "maxweightrating:hgv", "maxweight:hgv"):
+        for s, verso in (("", 0), (":forward", 1), (":backward", -1)):
+            if t := tonnellate(tag.get(k + s)): yield verso, t
+
+
+def etichetta_zone(tag, voci):
+    """`nm:zone`: una voce per divieto, «<verso> <t> <deroghe>», separate da «|», e per passare devono andare bene tutte quelle che toccano il camion.
+    Deroghe: «Z:AT-506» chi arriva nella zona, «Q:…» chi ne parte, «ZQ:…» tutti e due, «/» = una o l'altra, «-» = nessuna zona certa. Esempio:
+    «1 7.5 ZQ:AT-506,DE-09172|0 3.5 -». None se nessun divieto ha una zona: il pezzo resta com'è."""
+    if not any(z for *_, z in voci): return None
+    out = {}
+    for verso, t, g, z in voci:                      # lo stesso divieto scritto due volte, per chi arriva e per chi parte: una voce sola
+        x = out.setdefault((verso, t, g), {})
+        for k, c in (z or {}).items(): x.setdefault(k, set()).update(c)
+    # un limite della mappa che non è uno di questi divieti è un altro divieto, e di deroghe non ne sappiamo; lo stesso nel verso che l'elenco non dice
+    noti = [(a, b) for a, b, _ in out]; altri = list(altri_pesi(tag)); chiusa = tag.get("hgv") in ("no", "destination", "delivery")
+    for verso, t in altri:
+        m = [d for d in ((1, -1) if not verso else (verso,)) if not any(abs(t - b) < .3 and a in (0, d) for a, b in noti)]
+        for d in [0] if len(m) == 2 else m: out[d, t, ""] = {}
+    for d in (1, -1) if chiusa else ():
+        if not any(a in (0, d) for a, _ in noti): out[d, 0, ""] = {}
+    def deroghe(x):
+        if x.get("Z") and x.get("Z") == x.get("Q"): x = {"ZQ": x["Z"]}
+        return "/".join(f"{k}:{','.join(sorted(c))}" for k, c in sorted(x.items(), reverse=True)) or "-"
+    return "|".join(sorted({f"{verso} {t:g} {deroghe(x)}" for (verso, t, _), x in out.items()}))
+
+
 def tonnellate(s):
     m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*t?\s*", s or ""); return float(m[1].replace(",", ".")) if m else None
 
@@ -686,6 +722,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             if e or not r.get("_verifica") and quale(v.tag, r) in ("uguale", "altro") and not c: scrivi_eccezioni(v.coperti.setdefault(i, {}), r)
             if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica"): duri.add((v.id, i))
             if d := sciolto(v.tag, q): sciolti.append((v, i, d, q))
+            segna_zona(v, i, q, verso)
         esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
         if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r.get("_corsie") == "via" or r["tipo"] in cartelli.DURI and (r["eccetto"] or r["verso"])): esito = "da verificare"
         r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
@@ -698,6 +735,14 @@ def principale(pbf, punti, file, fuori, rapporto=None):
         d = {k: x for k, x in d.items() if k not in c and k.split(":")[0] not in c}
         if d: c.update(d); m += geo.metri(v.punti[i], v.punti[i + 1])
     if m: print(f"deroga per chi consegna aggiunta a limiti che la mappa aveva già: {m / 1000:.0f} km")
+    m = 0.0; usate = set()
+    for v in vie:
+        for i, voci in v.zone.items():
+            if e := etichetta_zone({**v.tag, **v.coperti.get(i, {})} if "hgv" in v.coperti.get(i, {}) else v.tag, voci): v.coperti.setdefault(i, {})["nm:zone"] = e; usate |= set(re.findall(r"[A-Z]{2}-\d+", e)); m += geo.metri(v.punti[i], v.punti[i + 1])
+    if usate: print(f"deroga che vale solo per una zona: {m / 1000:.0f} km, {len(usate)} zone")
+    if usate and fuori:
+        with open(os.path.join(os.path.dirname(fuori), "zone-camion.json"), "w", encoding="utf8") as f:
+            json.dump({k: z for k, z in dati["zone"].items() if k in usate or k.startswith("_")}, f, ensure_ascii=False, separators=(",", ":"))
     if fuori: scrivi(pbf, fuori, {v.id: v for v in vie if v.coperti})
     if rapporto:
         with open(rapporto, "w", encoding="utf8") as f:

@@ -18,7 +18,7 @@ import argparse, gzip, html, io, json, os, re, struct, subprocess, sys, time, un
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import geo
+import geo, zone
 from base import AGENTE, CAMION_T, Illeggibile, Pagine, numero, piatto, pulito, riga
 
 MENO_DI = 0.6            # un elenco più corto di così rispetto a prima non si crede
@@ -176,11 +176,21 @@ def shp(b):
 DEST_AT = re.compile(r"ziel|quell|anrain|anlieg|zustell|lieferung")
 
 
+def at_zone():
+    """Le zone dei testi austriaci e i loro confini, scritte da zone.py; senza il file nessuna deroga ha una zona, e tutto resta com'era."""
+    q = os.path.join(os.path.dirname(os.path.abspath(__file__)), "at-zone.json.gz")
+    return json.load(gzip.open(q)) if os.path.exists(q) else {"testi": {}, "inizi": {}, "zone": {}, "_fonti": []}
+
+
+def con_zona(zz, testo):
+    z = zone.zona(zz, testo); return {"zona": z, "gruppo": zone.gruppo(testo)} if z else {}
+
+
 def austria_alta(leggi):
     z = zipfile.ZipFile(io.BytesIO(leggi("at-ooe.zip", OOE)))
     righe, linee = list(dbf(z.read("LKW_FAHRVERBOTE.dbf"))), list(shp(z.read("LKW_FAHRVERBOTE.shp")))
     if len(righe) != len(linee) or len(righe) < 40: raise Illeggibile("Alta Austria: tabella e linee non tornano")
-    out, scarti = [], []
+    out, scarti, zz = [], [], at_zone()
     for r, l in zip(righe, linee):
         t, c = numero(r["Gewicht_t"]), piatto(r["Ausnahmenl"])
         if t is None or not l or float(r["Zeitraumbe"] or 0): scarti.append(f"{r['StraßenNr']} {r['Gewicht_t']} {r['Verbot_Bes'][:60]}"); continue
@@ -188,7 +198,7 @@ def austria_alta(leggi):
         out.append(riga("ooe", f"{r['StraßenNr']} {a:.3f}-{b:.3f} {t:g} {d}", strada=r["StraßenNr"], km=[a, b], t=t,
                         linee=[[geo.AUSTRIA_CENTRALE(x, y) for x, y in p] for p in l], verso={1: 1, 2: -1}.get(d, 0), solo_camion=True,
                         eccetto="destinazione" if DEST_AT.search(c) else "autorizzati" if c else "non detto",
-                        testo=f"{r['Verordnung']}. {r['Ausnahmenl'][:160]}"))
+                        testo=f"{r['Verordnung']}. {r['Ausnahmenl'][:160]}", **con_zona(zz, r["Ausnahmenl"])))
     return out, scarti
 
 
@@ -197,13 +207,13 @@ def austria_gip(alta):
     tutte: B147, B156 e L505 del distretto di Braunau (ordinanze del 27/04/2020, 7,5 t nei due sensi) ci mancavano il 28/12/2026."""
     q = os.path.join(os.path.dirname(os.path.abspath(__file__)), "at-gip.json.gz")
     if not os.path.exists(q): raise Illeggibile("manca at-gip.json.gz")
-    out, scarti = [], []
+    out, scarti, zz = [], [], at_zone()
     for r in json.load(gzip.open(q))["divieti"]:
         n = piatto(r["nome"])
         if r["codice"].startswith("AT4") and r["strada"] in alta: continue
         if re.search(r"zeitlich|nachtfahr|sommer|winter|\buhr\b", n): scarti.append(r["nome"]); continue
         t = re.search(r"(?:uber|mehr als|>|gesamtgewicht von)\s*([\d,]+)\s?t", n); t = numero(t[1]) if t else {1: 3.5, 2: 7.5}.get(r["classe"])
-        out.append(riga("gip", r["id"], strada=r["strada"], t=t, tipo="massa" if t else "camion", linee=r["linee"], verso=r["verso"], eccetto="destinazione", solo_camion=bool(t), testo=f"{r['codice']} {r['nome']}"[:170]))
+        out.append(riga("gip", r["id"], strada=r["strada"], t=t, tipo="massa" if t else "camion", linee=r["linee"], verso=r["verso"], eccetto="destinazione", solo_camion=bool(t), testo=f"{r['codice']} {r['nome']}"[:170], **con_zona(zz, r["nome"])))
     return out, scarti
 
 
@@ -431,6 +441,9 @@ def main():
             except (Illeggibile, StopIteration, ValueError, KeyError) as e: note.append(f"AVVISO ancore dei km non lette: {e}"); d["ancore"] = (prima or {}).get("ancore", [])
             # i punti di prima restano: un km non si sposta, e così col tempo se ne sanno di più
             if p == "italy": d["ancore"] = list({(x["strada"], x["km"]): x for x in (prima or {}).get("ancore", []) + d["ancore"]}.values())
+        if p == "austria":
+            zz = at_zone(); servono = {c for r in d["divieti"] for x in (r.get("zona") or {}).values() for c in x}
+            if servono: d["zone"] = {"_fonti": zz["_fonti"], **{c: zz["zone"][c] for c in sorted(servono)}}
         json.dump(d, open(os.path.join(a.fuori, f"divieti-{p}.json"), "w", encoding="utf8"), ensure_ascii=False, separators=(",", ":"))
         if a.archivia and p in ARCHIVI: archivia(p, d, ora)
         print(f"== {p}"); print("\n".join(note))
