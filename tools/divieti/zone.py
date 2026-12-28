@@ -14,7 +14,7 @@ PASSO = 0.0004          # semplificazione del confine, in gradi: 30-45 m
 CUCITO = 0.00015        # i confini di due comuni vicini sono arrotondati a 4 decimali: unendoli restano fessure
 
 L, B, G, K, D = "Land:", "Bezirk:", "Gemeinde:", "Landkreis:", "GemeindeBY:"
-SBG, BAY = L + "Salzburg", L + "Bayern"
+SBG, AUT = L + "Salzburg", "Paese:Österreich"
 g = lambda s: [G + x.strip() for x in s.split(",")]
 b = lambda s: [B + x.strip() for x in s.split(",")]
 BGL = [K + "Berchtesgadener Land", K + "Traunstein"]
@@ -87,26 +87,28 @@ GIP = {
     "RE LKW Ausnahme Gemeinde Musau  Zielverkehr": ("Z", g("Musau")),
     "SZ LKW Ausnahme Gemeinde Jenbach Quellverkehr": ("Q", g("Jenbach")),
     "SZ LKW Ausnahme Gemeinde Jenbach Zielverkehr": ("Z", g("Jenbach")),
-    # Salisburgo
+    # Salisburgo. Il GIP abbrevia; il testo intero sta nell'elenco del Land del 28/07/2026 (salzburg.gv.at, lkw-fahrverbote.pdf, letto il 28/12/2026):
+    # - B1, B147, B156, L101: «Bayern» sono gli otto comuni di INN, non tutta la Baviera; per la B178 i circondari di BGL
+    # - B161, B165, B311, Felbertauernstraße (distretto di Zell am See, 30608/367-143/45-2007): passa anche «im österreichischen Binnenverkehr» e chi
+    #   viaggia solo per caricare o scaricare «im Bundesgebiet». Resta vietato il transito: né partenza né arrivo in Austria o in BGL
     "JO - B159 ausgenommen Ziel- und Quellverkehr: Gem: Bischofshofen": ("ZQ", g("Bischofshofen")),
     "JO - B99 ausgenommen Ziel- und Quellverkehr: Gem: Eben im Pongau": ("ZQ", g("Eben im Pongau")),
     "S - B99 ausgenommen Ziel- und Quellverkehr: Pongau/Lungau": ("ZQ", b("St. Johann im Pongau, Tamsweg")),      # i due Gaue sono i due distretti
     "S - L107 ausgenommen Ziel- und Quellverkehr: Gem: Hof, Koppl, Ebenau, Adnet, Krispl, Faistenau, Hintersee": ("ZQ", g("Hof bei Salzburg, Koppl, Ebenau, Adnet, Krispl, Faistenau, Hintersee")),
     "SL - B1 ausgenommen Ziel- und Quellverkehr: Gemeinden: Straßwalchen,Neumarkt,Lochen,Lengau / Bez: Vöcklabruck": ("ZQ", g("Straßwalchen, Neumarkt am Wallersee, Lochen am See, Lengau") + b("Vöcklabruck")),
-    "SL - B1 ausgenommen Ziel- und Quellverkehr: Land Salzburg / OÖ-Bez: Braunau,Vöcklabruck,Ried / Bayern": ("ZQ", [SBG, BAY] + b("Braunau, Vöcklabruck, Ried")),
-    "SL - B147 ausgenommen Ziel- und Quellverkehr: Land: Salzburg / Bez: Braunau, Vöcklabruck, Ried/Innkreis": ("ZQ", [SBG] + b("Braunau, Vöcklabruck, Ried")),
-    "SL - B156 ausgenommen Ziel- und Quellverkehr: Land: Salzburg / Bez: Braunau /": ("ZQ", [SBG] + b("Braunau")),
-    "SL - L101 ausgenommen Ziel- und Quellverkehr: Land: Salzburg / Bez: Braunau, Vöcklabruck, Ried / Bayern": ("ZQ", [SBG, BAY] + b("Braunau, Vöcklabruck, Ried")),
+    "SL - B1 ausgenommen Ziel- und Quellverkehr: Land Salzburg / OÖ-Bez: Braunau,Vöcklabruck,Ried / Bayern": ("ZQ", [SBG] + b("Braunau, Vöcklabruck, Ried") + INN),
+    "SL - B147 ausgenommen Ziel- und Quellverkehr: Land: Salzburg / Bez: Braunau, Vöcklabruck, Ried/Innkreis": ("ZQ", [SBG] + b("Braunau, Vöcklabruck, Ried") + INN),
+    "SL - B156 ausgenommen Ziel- und Quellverkehr: Land: Salzburg / Bez: Braunau /": ("ZQ", [SBG] + b("Braunau") + INN),
+    "SL - L101 ausgenommen Ziel- und Quellverkehr: Land: Salzburg / Bez: Braunau, Vöcklabruck, Ried / Bayern": ("ZQ", [SBG] + b("Braunau, Vöcklabruck, Ried") + INN),
     "TA - B95 ausgenommen Ziel- und Quellverkehr Bezirke: Tamsweg, Murau, Murtal": ("ZQ", LUNGAU),
     "TA - B96 ausgenommen Ziel- und Quellverkehr Bezirke: Tamsweg, Murau, Murtal": ("ZQ", LUNGAU),
     "TA - B99 ausgenommen Ziel- und Quellverkehr: Bez: Tamsweg, Murau, Murtal": ("ZQ", LUNGAU),
     "TA - L212 ausgenommen Ziel- und Quellverkehr: Gem: St. Michael/Lungau, Zederhaus": ("ZQ", g("St. Michael im Lungau, Zederhaus")),
-    "ZE - B161 ausgenommen Ziel- und Quellverkehr:  Bez: Zell/See  / Bayern: Berchtesgadener Land, Traunstein  (LK)": ("ZQ", b("Zell am See") + BGL),
-    "ZE - B165 ausgenommen Ziel- und Quellverkehr: Bez: Zell/See  / Bayern: Berchtesgadener Land, Traunstein": ("ZQ", b("Zell am See") + BGL),
-    "ZE - B178 ausgenommen Ziel- und Quellverkehr: Bez: Zell/See, Kitzbühel, Kufstein, Lienz / Bayern": ("ZQ", b("Zell am See, Kitzbühel, Kufstein, Lienz") + [BAY]),
-    "ZE - B311 ausgenommen Ziel- und Quellverkehr:  Bez: Zell/See  / Bayern: Berchtesgadener Land, Traunstein": ("ZQ", b("Zell am See") + BGL),
-    # «Berchtesgaden» senza «Land» può essere la città: i due comuni stanno comunque nei due circondari
-    "ZE - Felbertauernstraße ausgenommen Ziel- und Quellverkehr: Bez: Zell/See  / Bayern: Berchtesgaden, Traunstein": ("ZQ", b("Zell am See") + [D + "Berchtesgaden", D + "Traunstein"]),
+    "ZE - B161 ausgenommen Ziel- und Quellverkehr:  Bez: Zell/See  / Bayern: Berchtesgadener Land, Traunstein  (LK)": ("ZQ", [AUT] + BGL),
+    "ZE - B165 ausgenommen Ziel- und Quellverkehr: Bez: Zell/See  / Bayern: Berchtesgadener Land, Traunstein": ("ZQ", [AUT] + BGL),
+    "ZE - B178 ausgenommen Ziel- und Quellverkehr: Bez: Zell/See, Kitzbühel, Kufstein, Lienz / Bayern": ("ZQ", b("Zell am See, Kitzbühel, Kufstein, Lienz") + BGL),
+    "ZE - B311 ausgenommen Ziel- und Quellverkehr:  Bez: Zell/See  / Bayern: Berchtesgadener Land, Traunstein": ("ZQ", [AUT] + BGL),
+    "ZE - Felbertauernstraße ausgenommen Ziel- und Quellverkehr: Bez: Zell/See  / Bayern: Berchtesgaden, Traunstein": ("ZQ", [AUT] + BGL),
     # Stiria. Il distretto Bruck an der Mur è finito dentro Bruck-Mürzzuschlag, che è più grande: resta fuori
     "BM LKW Ausnahme Bezirk Bruck, Scheibbs, Lilienfeld  Zielverkehr": ("Z", b("Scheibbs, Lilienfeld")),
     "HF LKW Ausnahme Bezirk Hartberg, Fürstenfeld, Weiz Zielverkehr": ("Z", b("Hartberg-Fürstenfeld, Weiz")),
@@ -154,14 +156,16 @@ def main():
         return trovati[0]
     def codice(z):
         tipo, nome = z.split(":")
-        if tipo == "Land": return {"Salzburg": "AT-5", "Bayern": "DE-09"}[nome]
+        if tipo == "Paese": return {"Österreich": "AT"}[nome]
+        if tipo == "Land": return {"Salzburg": "AT-5"}[nome]
         if tipo == "Bezirk": return "AT-" + uno(z, [k for k, n in distretti.items() if n == nome])
         if tipo == "Gemeinde": return "AT-" + uno(z, [k for k, (n, _) in at.items() if n == nome])
         return "DE-" + uno(z, [k for k, (n, t, _) in de.items() if n == nome and len(k) == (5 if tipo == "Landkreis" else 8) and (tipo != "Landkreis" or t == "Landkreis")])
     def forma(c):
-        p, k = c.split("-"); return de[k][2] if p == "DE" else unary_union([s for i, (_, s) in at.items() if i.startswith(k)])
+        p, _, k = c.partition("-"); return de[k][2] if p == "DE" else unary_union([s for i, (_, s) in at.items() if i.startswith(k)])
     def nome(c):
-        p, k = c.split("-")
+        p, _, k = c.partition("-")
+        if not k: return "Österreich"
         if p == "DE": return de[k][0] if len(k) != 5 else "Landkreis " + de[k][0]
         return "Land Salzburg" if k == "5" else "Bezirk " + distretti[k] if len(k) == 3 else at[k][0]
     qui = os.path.dirname(os.path.abspath(__file__)); testi = {spazi(r["nome"]) for r in json.load(gzip.open(os.path.join(qui, "at-gip.json.gz")))["divieti"]}

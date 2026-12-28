@@ -316,7 +316,7 @@ def prova_rammenda():
 
 
 def prova_zone():
-    """La Felbertauernstraße lascia passare chi va nel distretto di Zell am See: da Lienz a Mittersill il 40 t girava per 239 km (28/12/2026)."""
+    """La Felbertauernstraße lascia passare chi carica o scarica in Austria: da Lienz a Mittersill il 40 t girava per 239 km (28/12/2026)."""
     e = lambda tag, *v: colloca.etichetta_zone(tag, list(v)); zell = {"Z": ["AT-506"], "Q": ["AT-506"]}; z = lambda verso, t, zona, g="a": (verso, t, g if zona else "", zona)
     assert e({}, z(1, 7.5, zell)) == "1 7.5 ZQ:AT-506"
     assert e({}, z(0, 7.5, None)) is None and e({"maxweight": "3.5"}, z(0, 7.5, None)) is None                                 # senza zone niente etichetta
@@ -334,7 +334,7 @@ def prova_zone():
     assert v.zone == {0: [(1, 7.5, "a", zell), (1, 7.5, "", None)]}                                                           # solo i divieti di peso; senza deroga certa, senza zona
 
     dati = raccogli.at_zone(); f = lambda t: zone.zona(dati, t); usate = {c for d in ("testi", "inizi") for x in dati[d].values() for y in x.values() for c in y}
-    assert usate == set(dati["zone"]) and all(re.fullmatch(r"AT-\d(\d\d(\d\d)?)?|DE-09(\d{3}(\d{3})?)?", c) for c in usate)
+    assert usate == set(dati["zone"]) and all(re.fullmatch(r"AT(-\d(\d\d(\d\d)?)?)?|DE-09\d{3}(\d{3})?", c) for c in usate)
     assert all(a[0] == a[-1] and len(a) > 3 for x in dati["zone"].values() for p in x["poligoni"] for a in p)
     def dentro(c, x, y):
         n = False
@@ -342,8 +342,16 @@ def prova_zone():
             for (x1, y1), (x2, y2) in zip(a, a[1:]): n ^= (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1)
         return n
     assert dentro("AT-506", 12.482, 47.281) and not dentro("AT-506", 12.769, 46.829) and dentro("AT-707", 12.769, 46.829)       # Mittersill, Lienz
-    assert dentro("AT-50404", 13.2196, 47.4165) and dentro("AT-5", 13.044, 47.8) and dentro("DE-09", 11.576, 48.137) and not dentro("DE-09172116", 12.877, 47.725)
-    assert "AT-506" in f("ZE - Felbertauernstraße ausgenommen Ziel- und Quellverkehr: Bez: Zell/See  / Bayern: Berchtesgaden, Traunstein")["Q"]
+    assert dentro("AT-50404", 13.2196, 47.4165) and dentro("AT-5", 13.044, 47.8)
+    # l'elenco del Land Salisburgo del 28/07/2026: chi passa sta nel testo intero dell'ordinanza, non nell'abbreviazione del GIP
+    posti = {"Lienz": (12.769, 46.829), "Kitzbühel": (12.39, 47.446), "Villaco": (13.85, 46.61), "Vienna": (16.37, 48.21), "Simbach": (13.02, 48.265), "Freilassing": (12.98, 47.84), "Traunstein": (12.64, 47.87),
+             "Monaco": (11.576, 48.137), "Rosenheim": (12.13, 47.856), "Passau": (13.46, 48.57), "Burghausen": (12.83, 48.17), "Brunico": (11.94, 46.796), "Verona": (10.99, 45.44)}
+    austria = {"Lienz", "Kitzbühel", "Villaco", "Vienna"}
+    for inizio, passa in (("ZE - B161", austria | {"Freilassing", "Traunstein"}), ("ZE - B165", austria | {"Freilassing", "Traunstein"}), ("ZE - B311", austria | {"Freilassing", "Traunstein"}),
+                          ("ZE - Felbertauernstraße", austria | {"Freilassing", "Traunstein"}), ("ZE - B178", {"Lienz", "Kitzbühel", "Freilassing", "Traunstein"}),
+                          ("SL - B1 ausgenommen Ziel- und Quellverkehr: Land", {"Simbach"}), ("SL - B147", {"Simbach"}), ("SL - B156", {"Simbach"}), ("SL - L101", {"Simbach"})):
+        x, = [x for t, x in dati["testi"].items() if t.startswith(inizio)]
+        assert x["Z"] == x["Q"] and {n for n, p in posti.items() if any(dentro(c, *p) for c in x["Z"])} == passa, inizio
     assert f("KB LKW Ausnahme Bezirke Kitzbühel und div. Gemeinden in Kufstein Zielverkehr") == {"Z": ["AT-704"]}
     b156 = f("B156_1" + zone.DURCH); assert {"AT-404", "AT-5"} < set(b156["Z"]) and len(b156["Q"]) == 10 and "AT-412" not in b156["Z"]          # l'ordinanza di Braunau
     # quello che restringe o non nomina non dà zone
