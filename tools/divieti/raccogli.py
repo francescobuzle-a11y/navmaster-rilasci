@@ -392,10 +392,11 @@ ARCHIVI = {"italy": ("anas", "it-anas.json")}
 
 def con_archivio(paese, prima, oggi, cartella=os.path.dirname(os.path.abspath(__file__))):
     """ANAS non risponde ai server che costruiscono le mappe (28/12/2026): se la lettura non riesce vale l'elenco letto da un altro computer e
-    tenuto qui con la sua data, quando è più recente di quello di prima. I divieti già scaduti restano fuori."""
+    tenuto qui con la sua data, a meno che quello di prima sia più recente. A pari data vince quello tenuto qui: è la stessa lettura, corretta dopo
+    (la SS650 vietata «solo con la neve» restava chiusa perché il server teneva le righe vecchie). I divieti già scaduti restano fuori."""
     if paese not in ARCHIVI or not os.path.exists(os.path.join(cartella, ARCHIVI[paese][1])): return prima
     f, nome = ARCHIVI[paese]; a = json.load(open(os.path.join(cartella, nome), encoding="utf8")); p = {"fonti": {}, "divieti": [], "ancore": [], **(prima or {})}
-    if (p["fonti"].get(f) or {}).get("righe") and p["fonti"][f]["letto"] >= a["letto"]: return prima
+    if (p["fonti"].get(f) or {}).get("righe") and p["fonti"][f]["letto"] > a["letto"]: return prima
     righe = [r for r in a["divieti"] if not r.get("fino") or r["fino"] >= oggi]
     return {**p, "fonti": {**p["fonti"], f: {"letto": a["letto"], "righe": len(righe), "scartate": 0}}, "divieti": [r for r in p["divieti"] if r["fonte"] != f] + righe,
             "ancore": a["ancore"] + p["ancore"]}

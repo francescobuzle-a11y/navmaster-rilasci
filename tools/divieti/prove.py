@@ -124,6 +124,10 @@ def prova_archivio():
         p = raccogli.con_archivio("italy", {"fonti": {"bolzano": {"letto": "x"}}, "divieti": [B]}, "2027-02-15", c); assert {r["id"] for r in p["divieti"]} == {"bolzano:1", "anas:1"}, p
         e, n = raccogli.unisci("italy", {"anas": raccogli.Illeggibile("giù"), "bolzano": ([B], [])}, p, "2027-02-15T00"); assert len(e["divieti"]) == 2 and e["fonti"]["anas"]["letto"] == "2026-12-28T10" and "lette il 2026-12-28" in n[0], n
         q = {"fonti": {"anas": {"letto": "2027-02-01", "righe": 1}}, "divieti": [A(9)]}; assert raccogli.con_archivio("italy", q, "2027-02-15", c) is q and raccogli.con_archivio("france", None, "2027-02-15", c) is None
+        # l'elenco tenuto qui è stato corretto dopo la lettura: a pari data le righe tolte non tornano dalla memoria del server
+        v = {"fonti": {"anas": {"letto": "2026-12-28T10", "righe": 3}, "bolzano": {"letto": "x"}}, "divieti": [A(1), A(2), A(650), B], "ancore": []}
+        p = raccogli.con_archivio("italy", v, "2027-01-15", c); assert {r["id"] for r in p["divieti"]} == {"anas:1", "anas:2", "bolzano:1"}, p
+        e, n = raccogli.unisci("italy", {"anas": raccogli.Illeggibile("giù"), "bolzano": ([B], [])}, p, "2027-01-15T00"); assert "anas:650" not in {r["id"] for r in e["divieti"]}, e
         try: raccogli.archivia("italy", d, "2027-01-01T00", c); assert False
         except SystemExit: pass
 
