@@ -82,7 +82,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool >/dev/null
           # Geofabrik, else geo2day.com, openstreetmap.fr, Europe from the GWDG mirror
           bash data/osm_extract.sh "${{ matrix.region }}" region.osm.pbf
-          osmium tags-filter region.osm.pbf n/highway=speed_camera n/enforcement=maxspeed -o cams.osm.pbf --overwrite
+          osmium tags-filter region.osm.pbf n/highway=speed_camera n/enforcement n/red_light_camera -o cams.osm.pbf --overwrite
           osmium export cams.osm.pbf -f geojsonseq --add-unique-id=type_id \
             --format-option print_record_separator=false -o cams.geojsonseq --overwrite
           mkdir -p out
