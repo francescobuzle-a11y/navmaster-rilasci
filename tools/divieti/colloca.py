@@ -507,6 +507,11 @@ def etichetta_zone(tag, voci):
     return "|".join(sorted({f"{verso} {t:g} {deroghe(x)}" for (verso, t, _), x in out.items()}))
 
 
+def codici_zone(e):
+    """I codici delle zone in un `nm:zone`: anche «AT», l'Austria intera, che non ha numero (28/12/2026: il suo confine restava fuori dal file)."""
+    return set(re.findall(r"(?<=[:,])[^,/|\s]+", e))
+
+
 def tonnellate(s):
     m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*t?\s*", s or ""); return float(m[1].replace(",", ".")) if m else None
 
@@ -738,8 +743,10 @@ def principale(pbf, punti, file, fuori, rapporto=None):
     m = 0.0; usate = set()
     for v in vie:
         for i, voci in v.zone.items():
-            if e := etichetta_zone({**v.tag, **v.coperti.get(i, {})} if "hgv" in v.coperti.get(i, {}) else v.tag, voci): v.coperti.setdefault(i, {})["nm:zone"] = e; usate |= set(re.findall(r"[A-Z]{2}-\d+", e)); m += geo.metri(v.punti[i], v.punti[i + 1])
+            if e := etichetta_zone({**v.tag, **v.coperti.get(i, {})} if "hgv" in v.coperti.get(i, {}) else v.tag, voci): v.coperti.setdefault(i, {})["nm:zone"] = e; usate |= codici_zone(e); m += geo.metri(v.punti[i], v.punti[i + 1])
     if usate: print(f"deroga che vale solo per una zona: {m / 1000:.0f} km, {len(usate)} zone")
+    # non ci si ferma: grafo-nm.yml farebbe la mappa senza nessun divieto ufficiale. Una zona senza confine per il motore non vale, cioè la strada resta chiusa
+    if senza := usate - set(dati.get("zone") or {}): print("AVVISO zone delle deroghe senza confini, non valgono: " + ", ".join(sorted(senza)))
     if usate and fuori:
         with open(os.path.join(os.path.dirname(fuori), "zone-camion.json"), "w", encoding="utf8") as f:
             json.dump({k: z for k, z in dati["zone"].items() if k in usate or k.startswith("_")}, f, ensure_ascii=False, separators=(",", ":"))

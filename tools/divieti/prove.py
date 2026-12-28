@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Le prove della raccolta dei divieti, senza rete: lettori su righe vere accorciate, righello su una strada inventata,
 e il giro completo su una mappa piccola. Uso: prove.py (serve pyosmium)."""
-import json, os, re, sys, tempfile
+import contextlib, io, json, os, re, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aperti, cartelli, colloca, geo, raccogli, zone
@@ -472,6 +472,33 @@ def prova_giro():
     for i in (5, 6): assert [t.get("maxweight") for _, t in ww[i]] == [None, "7.5", None], (i, ww[i])     # tutte e due le carreggiate
     esiti = {l.split("\t")[1]: l.split("\t")[0] for l in open(rap, encoding="utf8").read().splitlines()[1:]}
     assert esiti["x:altrove"] == "non collocato" and "x:finisce presto" not in esiti and esiti["x:tratto"] == "collocato", esiti
+
+
+def prova_giro_zone():
+    """Dall'elenco al file: ogni zona scritta su una strada deve avere il suo confine accanto alla mappa. Senza, il motore non crede alla deroga."""
+    import osmium
+    assert colloca.codici_zone("-1 7.5 Z:AT/Q:AT-506,DE-09172|0 12 -|1 7.5 ZQ:AT-5,AT") == {"AT", "AT-506", "DE-09172", "AT-5"} and not colloca.codici_zone("0 3.5 -")
+    q = tempfile.mkdtemp(); mappa, punti, fuori, elenco, rap = (os.path.join(q, n) for n in ("m.osm.pbf", "p.osm.pbf", "f.osm.pbf", "d.json", "r.tsv"))
+    N = lambda i, lon, lat: osmium.osm.mutable.Node(id=i, location=(lon, lat), version=1)
+    with osmium.SimpleWriter(mappa) as w, osmium.SimpleWriter(punti) as p:
+        for s in range(3):
+            for i in range(21): w.add_node(N(100 * s + 1 + i, 12.5 + s / 10, 47.2 + i * 100 * M))
+            w.add_way(osmium.osm.mutable.Way(id=s + 1, nodes=list(range(100 * s + 1, 100 * s + 22)), tags={"highway": "primary", "ref": f"B{s + 1}"}, version=1))
+        p.add_node(N(999, 12.5, 47.2))
+    dati = raccogli.at_zone(); D = lambda s, zona: {"id": f"x:{s}", "fonte": "x", "strada": f"B{s + 1}", "verso": 0, "tipo": "massa", "t": 7.5, "eccetto": "destinazione", "gruppo": "a", "zona": zona,
+                                                 "linee": [[[12.5 + s / 10, 47.2], [12.5 + s / 10, 47.2 + 2000 * M]]]}
+    zone = [{"Z": ["AT", "DE-09172"], "Q": ["AT", "DE-09172"]}, {"Z": ["AT-506"]}, None]
+    json.dump({"divieti": [D(s, z) for s, z in enumerate(zone)], "zone": {"_fonti": dati["_fonti"], **dati["zone"]}}, open(elenco, "w"))
+    colloca.principale(mappa, punti, elenco, fuori, rap)
+    scritte = {o.id: o.tags.get("nm:zone") for o in osmium.FileProcessor(fuori) if o.is_way()}
+    assert scritte == {1: "0 7.5 ZQ:AT,DE-09172", 2: "0 7.5 Z:AT-506", 3: None}, scritte
+    f = json.load(open(os.path.join(q, "zone-camion.json"), encoding="utf8"))
+    assert {k for k in f if not k.startswith("_")} == {"AT", "AT-506", "DE-09172"} and f["AT"]["nome"] and all(f[k]["poligoni"] for k in f if not k.startswith("_")), list(f)
+    # una zona senza confine si dice, ma i divieti si mettono lo stesso
+    json.dump({"divieti": [D(0, zone[0])], "zone": {"DE-09172": dati["zone"]["DE-09172"]}}, open(elenco, "w")); detto = io.StringIO()
+    with contextlib.redirect_stdout(detto): colloca.principale(mappa, punti, elenco, fuori, rap)
+    assert "AVVISO zone delle deroghe senza confini, non valgono: AT\n" in detto.getvalue(), detto.getvalue()
+    assert [o.tags.get("maxweight") for o in osmium.FileProcessor(fuori) if o.is_way() and o.id == 1] == ["7.5"]
 
 
 if __name__ == "__main__":
