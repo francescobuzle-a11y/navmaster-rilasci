@@ -280,7 +280,8 @@ class Rete:
             for a, b in zip(linea, linea[1:]):
                 l = geo.metri(a, b)
                 if l < .5: continue
-                n = max(1, round(l / 20)); tot += l
+                # un divieto di un senso solo non ha la linea gemella a riempire i pezzi corti che fra un punto e l'altro si saltano (B1 a Eugendorf)
+                n = max(1, round(l / (5 if r["verso"] else 20))); tot += l
                 for k in range(n):
                     f = (k + .5) / n; p = (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f)
                     vicini, oltre = [], []
