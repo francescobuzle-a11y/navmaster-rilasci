@@ -358,7 +358,8 @@ def corsie(r, v, i, confini):
 def etichette(tag, r, verso):
     """Le etichette OSM del divieto da aggiungere; {} se la mappa ha già altrettanto o di più. verso: 0, 1, -1 nella via."""
     t, dest = r.get("t"), r["eccetto"] in ("destinazione", "non detto")
-    if r.get("_verifica"): return {}
+    # solo_zona: vieta soltanto chi parte e arriva fuori dalla zona. Con un'etichetta comune il motore farebbe girare largo anche tutti gli altri: resta `nm:zone`
+    if r.get("_verifica") or r.get("solo_zona"): return {}
     if r["tipo"] in MISURE:
         # il motore non conosce le deroghe sulle misure, né gli orari: chi ne ha resta fuori, invece di chiudere a tutti
         if r["eccetto"] or r.get("orari") or verso: return {}

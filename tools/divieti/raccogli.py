@@ -217,12 +217,25 @@ def austria_gip(alta):
     return out, scarti
 
 
+def austria_sbg():
+    """I divieti che il GIP non ha ancora, scritti a mano in sbg.py dalle ordinanze del Land Salisburgo (at-sbg.json). `solo_zona` (B320): senza i confini
+    delle zone non si può dire chi è vietato, e la riga non vale."""
+    q = os.path.join(os.path.dirname(os.path.abspath(__file__)), "at-sbg.json")
+    if not os.path.exists(q): raise Illeggibile("manca at-sbg.json")
+    zz = at_zone()
+    righe = [riga("sbg", r["id"], strada=r["strada"], km=r["km"], t=r["t"], linee=r["linee"], eccetto="destinazione", solo_camion=True, solo_zona=r.get("solo_zona"),
+                  testo=f"{r['ordinanza']}. {r['testo']}", **con_zona(zz, r["testo"])) for r in json.load(open(q, encoding="utf8"))["divieti"]]
+    return [r for r in righe if r.get("zona") or not r.get("solo_zona")], [r["testo"] for r in righe if r.get("solo_zona") and not r.get("zona")]
+
+
 def austria(leggi):
     esito = {}
     try: esito["ooe"] = austria_alta(leggi)
     except (Illeggibile, ValueError, KeyError) as e: esito["ooe"] = Illeggibile(str(e))
     try: esito["gip"] = austria_gip(set() if isinstance(esito["ooe"], Exception) else {r["strada"] for r in esito["ooe"][0]} | {s.split()[0] for s in esito["ooe"][1]})      # anche le scartate: L1186 vale a ore
     except Illeggibile as e: esito["gip"] = e
+    try: esito["sbg"] = austria_sbg()
+    except Illeggibile as e: esito["sbg"] = e
     return esito
 
 

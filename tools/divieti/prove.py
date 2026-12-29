@@ -360,6 +360,27 @@ def prova_zone():
     assert not any(re.search(r"\bdiv\b|lich (?:der|von|b)|entlang|ortsteil|zeitl|\bkg\b", t.lower()) for t, x in dati["testi"].items() if "div. Gemeinden" not in t)
 
 
+def prova_sbg():
+    """I divieti che il GIP non ha, dall'elenco del Land Salisburgo: L102, L242, B159 e B320, nei due sensi e con la loro zona."""
+    r = {x["id"]: x for x in raccogli.austria_sbg()[0]}; zone_ = raccogli.at_zone()["zone"]
+    assert {k: (x["t"], x["verso"], x["zona"]["Z"] == x["zona"]["Q"], x.get("solo_zona")) for k, x in r.items()} == {"sbg:L102": (7.5, 0, True, None), "sbg:L242": (7.5, 0, True, None), "sbg:B159": (3.5, 0, True, None),
+                                                                                       "sbg:B320 ovest": (3.5, 0, True, True), "sbg:B320 est": (3.5, 0, True, True)}
+    assert r["sbg:B159"]["zona"]["Z"] == ["AT-50204", "AT-50207", "AT-50211"] and r["sbg:B320 est"]["zona"]["Z"] == ["AT"] and all(c in zone_ for x in r.values() for c in x["zona"]["Z"])
+    assert {"AT-5", "AT-404", "AT-412", "AT-417"} < set(r["sbg:L102"]["zona"]["Z"]) and sum(c.startswith("DE-") for c in r["sbg:L102"]["zona"]["Z"]) == 8 and r["sbg:L102"]["zona"] == r["sbg:L242"]["zona"]
+    for x in r.values(): assert abs(geo.lunga(x["linee"][0]) / 1000 - x["km"][1] + x["km"][0]) < .2, x["id"]
+    # a Golling la B159 si divide, un senso per la piazza e uno più a ovest: il divieto sta su tutti e due
+    vicino = lambda k, p: min(geo.piede(p, a, b)[0] for l in r[k]["linee"] for a, b in zip(l, l[1:])) < 5
+    assert vicino("sbg:B159", (13.16635, 47.5976)) and vicino("sbg:B159", (13.16751, 47.59638)) and not vicino("sbg:B159", (13.13382, 47.64468))
+    # «B320: solo chi parte e arriva fuori dall'Austria»: un cartello comune farebbe girare largo anche chi va da Liezen a Radstadt
+    assert colloca.etichette({}, r["sbg:B320 est"], 0) == {} and colloca.etichette({}, r["sbg:B159"], 0) == {"maxweightrating:hgv": "3.5", "maxweightrating:hgv:conditional": "none @ destination"}
+    v = via(1, [(0, (13, 47)), (1, (13.01, 47))], ref="B320"); colloca.segna_zona(v, 0, r["sbg:B320 est"], 0); assert colloca.etichetta_zone(v.tag, v.zone[0]) == "0 3.5 ZQ:AT"
+    # senza i confini delle zone la B320 non si può scrivere, le altre sì
+    vera = raccogli.at_zone; raccogli.at_zone = lambda: {"testi": {}, "inizi": {}, "zone": {}, "_fonti": []}
+    try: buone, scarti = raccogli.austria_sbg()
+    finally: raccogli.at_zone = vera
+    assert [x["strada"] for x in buone] == ["L102", "L242", "B159"] and len(scarti) == 2
+
+
 def prova_gip():
     import gip
     f = lambda d, e: gip.sensi({"TRUCK_RESTRICTION_DIRECTION": d}, {"EDGE_DIRECTION": e})

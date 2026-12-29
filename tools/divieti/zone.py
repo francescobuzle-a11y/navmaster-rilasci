@@ -118,6 +118,14 @@ GIP = {
     "LI LKW Ausnahme div. Gemeinden. Bezirk St. Johann Zielverkehr": ("Z", b("St. Johann im Pongau")),
     "MU LKW Ausnahme Bezirk Murau und St Veit an der Glan Zielverkehr": ("Z", b("Murau, Sankt Veit an der Glan")),
 }
+# i divieti che al GIP mancano, dall'elenco del Land Salisburgo (at-sbg.json): il testo è scritto in sbg.py
+SALISBURGO = {
+    "L102: ausgenommen Ziel- und Quellverkehr Land Salzburg, Bezirke Braunau, Vöcklabruck, Ried, acht bayerische Gemeinden": ("ZQ", [SBG] + b("Braunau, Vöcklabruck, Ried") + INN),
+    "L242: ausgenommen Ziel- und Quellverkehr Land Salzburg, Bezirke Braunau, Vöcklabruck, Ried, acht bayerische Gemeinden": ("ZQ", [SBG] + b("Braunau, Vöcklabruck, Ried") + INN),
+    # anche le frazioni Voregg e Moosegg di Scheffau, che non è tutta esentata: resta fuori
+    "B159: ausgenommen Ziel- und Quellverkehr Kuchl, Golling, St. Koloman": ("ZQ", g("Kuchl, Golling an der Salzach, St. Koloman")),
+    "B320: gilt für Fahrten mit Quelle und Ziel außerhalb des Bundesgebietes": ("ZQ", [AUT]),
+}
 # colonna Ausnahmenl dell'elenco dell'Alta Austria (tagliata a 254 caratteri): come comincia
 OOE = {
     "1)Fahrten im Ziel- und Quellverkehr in folgenden Gemeinden: a)Oberösterreich: Bad Goisern, Bad Ischl, Ebensee, Gosau, Hallstatt, Obertraun, St. Wolfgang, Steinbach a. A., Traunkirchen b)Salzburg: Abtenau, Annaberg-Lungötz, St.Gilgen, Strobl, Rußbach,": ("ZQ", g(SOLE)),
@@ -168,10 +176,10 @@ def main():
         if not k: return "Österreich"
         if p == "DE": return de[k][0] if len(k) != 5 else "Landkreis " + de[k][0]
         return "Land Salzburg" if k == "5" else "Bezirk " + distretti[k] if len(k) == 3 else at[k][0]
-    qui = os.path.dirname(os.path.abspath(__file__)); testi = {spazi(r["nome"]) for r in json.load(gzip.open(os.path.join(qui, "at-gip.json.gz")))["divieti"]}
+    qui = os.path.dirname(os.path.abspath(__file__)); testi = {spazi(r["nome"]) for r in json.load(gzip.open(os.path.join(qui, "at-gip.json.gz")))["divieti"]} | {spazi(r["testo"]) for r in json.load(open(os.path.join(qui, "at-sbg.json"), encoding="utf8"))["divieti"]}
     inizi = [spazi(r["Ausnahmenl"]) for r in raccogli.dbf(zipfile.ZipFile(ooe).read("LKW_FAHRVERBOTE.dbf"))]
     voce = lambda x: {k: sorted({codice(z) for z in x[1]}) for k in x[0]}
-    out = {"_fonti": FONTI, "testi": {spazi(t): voce(x) for t, x in GIP.items()}, "inizi": {spazi(t): voce(x) for t, x in OOE.items()}}
+    out = {"_fonti": FONTI, "testi": {spazi(t): voce(x) for t, x in (GIP | SALISBURGO).items()}, "inizi": {spazi(t): voce(x) for t, x in OOE.items()}}
     if m := [t for t in out["testi"] if t not in testi] + [t for t in out["inizi"] if not any(x.startswith(t) for x in inizi)]: raise SystemExit("testi che non ci sono più: " + " | ".join(m))
     out["zone"] = {}
     for c in sorted({c for d in ("testi", "inizi") for v in out[d].values() for x in v.values() for c in x}):
@@ -180,7 +188,7 @@ def main():
         out["zone"][c] = {"nome": nome(c), "poligoni": [[[[round(x, 5), round(y, 5)] for x, y in a] for a in p] for p in mapping(s)["coordinates"]]}
     b = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode()
     with open(os.path.join(qui, "at-zone.json.gz"), "wb") as f, gzip.GzipFile(fileobj=f, mode="wb", mtime=0, compresslevel=9) as z: z.write(b)
-    print(f"{len(out['testi'])} testi del GIP e {len(out['inizi'])} dell'Alta Austria, {len(out['zone'])} zone, {sum(len(a) for x in out['zone'].values() for p in x['poligoni'] for a in p)} punti, {len(b) // 1024} KB")
+    print(f"{len(out['testi'])} testi del GIP e del Land Salisburgo e {len(out['inizi'])} dell'Alta Austria, {len(out['zone'])} zone, {sum(len(a) for x in out['zone'].values() for p in x['poligoni'] for a in p)} punti, {len(b) // 1024} KB")
 
 
 if __name__ == "__main__":
