@@ -27,6 +27,10 @@ LARGO_GEMELLA = 100.0   # i due sensi unici di una strada nei paesi, sulle due r
 BUCO_M = 200                # metri senza deroga fra due pezzi che l'hanno: è la stessa strada con lo stesso cartello
 CODA_M = 40                 # e in fondo, dove il divieto della mappa comincia un po' prima di quello ufficiale
 SEGUE_M = 100               # metri lungo una strada senza numero che bastano per dire che il divieto è anche suo
+PASSO_M = 300.0         # ogni quanto si guarda se l'altra carreggiata è già unita alla prima
+GIRO_M = 3000.0         # più corto di così non è un andata e ritorno: le carreggiate si toccano lì vicino, o è un tornante
+META_KM = 3.0           # fin dove si va avanti e indietro lungo la strada per capire da che parte sta un posto nominato dalla fonte
+META_MAX_M = 80000.0
 LARGO_LINEA = 25.0      # la linea ufficiale e quella di OSM
 BUCO_KM = 12.0          # una strada che perde il numero dentro una città
 DURATA = 45             # giorni: quanto può restare in giro una mappa prima della prossima
@@ -57,7 +61,8 @@ class Via:
         self.id, self.nodi, self.punti, self.tag = id, nodi, punti, tag
         self.sigle = sigle(tag.get("ref")) | sigle(tag.get("nat_ref")) | sigle(tag.get("old_ref") if "ref" not in tag else None)
         self.classe = tag["highway"].replace("_link", "")
-        o = tag.get("oneway", ""); self.senso = 1 if o in ("yes", "1", "true") or tag.get("junction") == "roundabout" or self.classe == "motorway" and o != "no" else -1 if o == "-1" else 0
+        # come il motore (WayDirections.oneway): un senso unico disegnato al contrario resta tale anche in rotatoria
+        o = tag.get("oneway", ""); self.senso = -1 if o in ("-1", "reverse") else 1 if o in ("yes", "1", "true") or tag.get("junction") == "roundabout" or (self.classe == "motorway" or tag.get("junction") == "circular") and o != "no" else 0
         self.coperti, self.zone = {}, {}
 
 
@@ -78,7 +83,7 @@ class Righello:
             for (a, pa), (b, pb) in zip(zip(v.nodi, v.punti), zip(v.nodi[1:], v.punti[1:])):
                 self.nodi[a], self.nodi[b] = pa, pb; d = geo.metri(pa, pb)
                 g.setdefault(a, {})[b] = d; g.setdefault(b, {})[a] = d
-        self._salda(g); gruppi, visti = [], set()
+        self._affianca(vie, g); self._salda(g); gruppi, visti = [], set()
         for n in g:
             if n in visti: continue
             pila, c = [n], {}; visti.add(n)
@@ -101,6 +106,35 @@ class Righello:
         for i, (p, q) in enumerate(zip(self.punti, self.punti[1:])): self.griglia.metti(p, q, i)
         self.buoni = []; self.catena = []
 
+    def _affianca(self, vie, g):
+        """Le due carreggiate di una strada divisa, unite da un traversino ogni tanto. Senza, il righello può andare su una e tornare sull'altra: sulla A91
+        misurava 27 km invece di 18, e il divieto cadeva 4 km più in là sulla carreggiata sbagliata (29/12/2026). Non serve dove dall'una si arriva
+        all'altra in poco: lì sono già unite, o è un tornante."""
+        acc = geo.Griglia(0.0015); uniche = [v for v in vie if v.senso and not v.tag["highway"].endswith("_link") and not v.tag.get("junction")]
+        for v in uniche:
+            for i in range(len(v.nodi) - 1): acc.metti(v.punti[i], v.punti[i + 1], (v, i))
+        for v in uniche:
+            fatti = PASSO_M
+            for i in range(len(v.nodi) - 1):
+                a, b = v.punti[i], v.punti[i + 1]; l = geo.metri(a, b); fatti += l
+                if fatti < PASSO_M or not l: continue
+                m = min(((d, u, k) for d, t, c, e, (u, k) in acc.vicini(a, LARGO_GEMELLA) if u is not v and angolo(a, b, c, e) * v.senso * u.senso < -.8), key=lambda x: x[0], default=None)
+                if not m: continue
+                fatti = 0.0; n, (_, u, k) = v.nodi[i], m; q = min((u.nodi[k], u.nodi[k + 1]), key=lambda x: geo.metri(a, self.nodi[x]))
+                if q != n and not self._presto(g, n, q, GIRO_M): g[n][q] = g[q][n] = geo.metri(a, self.nodi[q])
+
+    @staticmethod
+    def _presto(g, da, a, entro):
+        """Vero se da `da` si arriva ad `a` in meno di `entro` metri."""
+        dist, h = {da: 0.0}, [(0.0, da)]
+        while h:
+            d, n = heapq.heappop(h)
+            if n == a: return True
+            if d > dist[n]: continue
+            for m, l in g[n].items():
+                if d + l < dist.get(m, entro): dist[m] = d + l; heapq.heappush(h, (d + l, m))
+        return False
+
     def _salda(self, g):
         """Unisce i pezzi staccati (una strada che perde il numero in città) dai buchi più piccoli ai più larghi."""
         di, k = {}, 0
@@ -120,7 +154,7 @@ class Righello:
         scelti = [n for c in per.values() for n in {*[x for x in c if len(g[x]) == 1][:40], *c[::max(1, len(c) // 60)]}]
         for raggio in (80, 400, 2000, 6000, BUCO_KM * 1000):
             if len({testa(c) for c in per}) == 1: break
-            q = raggio / 70000; celle = {}; vicini = []
+            q = raggio / 111195 / max(.1, math.cos(math.radians(max(abs(p[1]) for p in self.nodi.values())))); celle = {}; vicini = []
             for n in scelti: celle.setdefault((int(self.nodi[n][0] // q), int(self.nodi[n][1] // q)), []).append(n)
             for (x, y), nn in celle.items():
                 for i in (-1, 0, 1):
@@ -241,7 +275,7 @@ class Rete:
         """I tratti di strada sotto la linea del divieto: {via: {tratto: quota di linea nel verso della via}} e i metri della linea coperti."""
         strada = sigla(r.get("strada")); nomi = {strada, *parenti(strada)} - {""}; osm = r.get("osm") if r.get("osm") in self.ids else None; tutti, propri = {}, {}; tot = 0.0; duro = r["tipo"] in cartelli.DURI
         anonima = not osm and "km" not in r and "punto" not in r and not cartelli.NUMERO.fullmatch(strada)      # una linea che non dice di che strada è
-        largo = LARGO_GEMELLA if r.get("_km") and not r["verso"] else LARGO_STESSA
+        largo = LARGO_GEMELLA if r.get("_km") else LARGO_STESSA
         for linea in r["linee"]:
             for a, b in zip(linea, linea[1:]):
                 l = geo.metri(a, b)
@@ -253,7 +287,8 @@ class Rete:
                     for d, t, c, e, (v, i) in self.g.vicini(p, largo):
                         if v.classe not in STRADE: continue
                         co = angolo(a, b, c, e)
-                        if abs(co) < .8: continue
+                        # un divieto di un senso solo non può stare su una carreggiata che va dall'altra parte: si guarda quella accanto (B50 a Hartberg)
+                        if abs(co) < .8 or r["verso"] and v.senso and co * r["verso"] * v.senso < 0: continue
                         stessa = bool(nomi & v.sigle) if not osm else v.id == osm
                         if not stessa and troppo(r, v, d): continue
                         # l'altezza di una galleria non è quella delle strade che le stanno sopra; quella di un sottopasso non è del ponte
@@ -264,13 +299,14 @@ class Rete:
                         # la fonte dice quale strada è: su un'altra col suo numero non va. Norvegia, 28/12/2026: i 12,4 m delle stradine accanto alla E6 e alla E39 le chiudevano ai bilici
                         if not stessa and cartelli.altra(r.get("minore"), strada, v, duro): continue
                         if stessa and d > LARGO_STESSA and v.senso and not v.tag.get("junction"): oltre.append((False, d, d, v, i, co))
-                        if d > (LARGO_STESSA if stessa else LARGO_LINEA): continue
+                        # il righello dei km segue una carreggiata sola: l'altra può essere più in là
+                        if d > (LARGO_GEMELLA if stessa and v.senso and r["verso"] and r.get("_km") else LARGO_STESSA if stessa else LARGO_LINEA): continue
                         vicini.append((not stessa, d + (12 if v.classe in MINORI else 0) + (8 if v.tag["highway"].endswith("_link") else 0), d, v, i, co))
                     if not vicini: continue
                     m = min(vicini, key=lambda x: x[:3]); propri[id(m[3])] = propri.get(id(m[3]), 0.0) + l / n
                     buoni = [m]
                     # la stessa strada con le carreggiate divise: anche l'altra, se il divieto è dei due versi
-                    if m[3].senso: buoni += [x for x in vicini + oltre if x[3] is not m[3] and x[3].senso and x[3].sigle & (m[3].sigle or {0}) and x[3].classe == m[3].classe and x[5] * x[3].senso * m[5] * m[3].senso < 0]
+                    if m[3].senso and not r["verso"] and not r.get("solo_sotto"): buoni += [x for x in vicini + oltre if x[3] is not m[3] and x[3].senso and x[3].sigle & (m[3].sigle or {0}) and x[3].classe == m[3].classe and x[5] * x[3].senso * m[5] * m[3].senso < 0]
                     for x in buoni:
                         v, i, co = x[3:]
                         z = tutti.setdefault(id(v), (v, {}))[1].setdefault(i, [0.0, 0.0]); z[0 if co > 0 else 1] += l / n
@@ -286,8 +322,11 @@ class Rete:
             for i, (av, ind) in sorted(q.items()):
                 seg = geo.metri(v.punti[i], v.punti[i + 1])
                 # un limite duro lungo 50 m non chiude un tratto di 400 m di una strada importante
-                if av + ind < (seg * .5 if duro and anonima and v.classe in (*cartelli.GRANDI, "secondary") else min(seg * .5, 40, tot * .4)): continue
+                basta = seg * .5 if duro and anonima and v.classe in (*cartelli.GRANDI, "secondary") else min(seg * .5, 40, tot * .4)
+                if av + ind < basta: continue
                 out.append((v, i, 1 if av >= ind else -1))
+                # la linea ci va e ci torna: i sensi sono due
+                if r["verso"] and min(av, ind) >= basta: out.append((v, i, -1 if av >= ind else 1))
         # coperti sono solo i metri rimasti: una strada scartata qui sopra non è un divieto collocato
         return out, sum(m for k, m in propri.items() if k in tutti), tot
 
@@ -360,34 +399,48 @@ def etichette(tag, r, verso):
     t, dest = r.get("t"), r["eccetto"] in ("destinazione", "non detto")
     # solo_zona: vieta soltanto chi parte e arriva fuori dalla zona. Con un'etichetta comune il motore farebbe girare largo anche tutti gli altri: resta `nm:zone`
     if r.get("_verifica") or r.get("solo_zona"): return {}
+    lato = LATO[verso]; gia = lambda *k: [tag.get(x + l) for x in k for l in {"", lato}]      # quello che la mappa dice già, per tutti e per questo senso
     if r["tipo"] in MISURE:
         # il motore non conosce le deroghe sulle misure, né gli orari: chi ne ha resta fuori, invece di chiudere a tutti
-        if r["eccetto"] or r.get("orari") or verso: return {}
-        k = MISURE[r["tipo"]]; v = [x for x in (metri_di(tag.get(j)) for j in k) if x]
-        return {} if v and min(v) <= r["m"] + .01 else {k[0]: f"{r['m']:g}"}
+        if r["eccetto"] or r.get("orari"): return {}
+        k = MISURE[r["tipo"]]; v = [x for x in map(metri_di, gia(*k)) if x]
+        return {} if v and min(v) <= r["m"] + .01 else {k[0] + lato: f"{r['m']:g}"}
     if r.get("orari"):
-        return {} if "hgv:conditional" in tag else {"hgv:conditional": f"no @ ({r['orari']})"}
+        return {} if any(x + ":conditional" in tag for x in ("hgv", "hgv" + lato)) else {f"hgv{lato}:conditional": f"no @ ({r['orari']})"}
     if r["tipo"] == "asse":
-        if r["eccetto"] or verso: return {}                         # come per le misure: nel motore il peso per asse non ha deroghe
-        v = tonnellate(tag.get("maxaxleload")); return {} if v and v <= t else {"maxaxleload": f"{t:g}"}
+        if r["eccetto"]: return {}                                  # come per le misure: nel motore il peso per asse non ha deroghe
+        v = [x for x in map(tonnellate, gia("maxaxleload")) if x]; return {} if v and min(v) <= t else {"maxaxleload" + lato: f"{t:g}"}
     if t is None or r["tipo"] == "camion" and t <= 3.5:            # «vietato ai camion sopra 25 t» è un limite di peso dei soli camion
-        if tag.get("hgv") in ("no", "destination", "delivery", "private"): return {}
-        return {"hgv": "destination" if dest or verso else "no"}
-    if tag.get("hgv") == "no" and "hgv:conditional" not in tag: return {}
+        if any(x in ("no", "destination", "delivery", "private") for x in gia("hgv")): return {}
+        # con «hgv» la destinazione varrebbe nei due sensi per i motori di prima: per un senso solo si usa il limite di classe, che leggono anche loro
+        if not verso: return {"hgv": "destination" if dest else "no"}
+        t = 3.5
+    if "no" in gia("hgv") and not any(x + ":conditional" in tag for x in ("hgv", "hgv" + lato)): return {}
     # il limite dei soli camion senza deroga nel motore ferma ogni camion, anche il 7 t sotto un «32 t» (ponte di Kjøkøysund, 28/12/2026): dai 7,5 t in su,
     # dove auto e camper non arrivano, si scrive come limite di peso di tutti e conta il peso vero
-    pesato = not dest and not verso and t >= 7.5
-    if pesato and any(v and v <= t + .01 for v in (tonnellate(tag.get(k)) for k in ("maxweightrating:hgv", "maxweightrating", "maxweight:hgv"))): return {}
-    if not pesato and (r.get("solo_camion") or r["tipo"] == "camion" or verso):
-        base = "maxweightrating:hgv" + ({1: ":forward", -1: ":backward"}.get(verso, ""))
-        for k in ("maxweightrating:hgv", "maxweightrating", "maxweight:hgv", "maxweight", base):
-            v = tonnellate(tag.get(k))
-            if v and v <= t + .01: return {}
-        # senza deroga il motore non distingue i versi: chi vieta un verso solo lascia l'altro
-        return {base: f"{t:g}", **({base + ":conditional": "none @ destination"} if dest or verso else {})}
-    v = tonnellate(tag.get("maxweight"))
-    if v and v <= t + .01: return {}
-    return {"maxweight": f"{t:g}", **({"maxweight:conditional": "none @ destination"} if dest else {})}
+    pesato = not dest and t >= 7.5; basso = lambda *k: any(v and v <= t + .01 for v in map(tonnellate, gia(*k)))
+    if pesato and basso("maxweightrating:hgv", "maxweightrating", "maxweight:hgv"): return {}
+    if not pesato and (r.get("solo_camion") or r["tipo"] == "camion" or verso and dest):
+        base = "maxweightrating:hgv" + lato
+        if basso("maxweightrating:hgv", "maxweightrating", "maxweight:hgv", "maxweight"): return {}
+        return {base: f"{t:g}", **({base + ":conditional": "none @ destination"} if dest else {})}
+    if basso("maxweight"): return {}
+    return {"maxweight" + lato: f"{t:g}", **({"maxweight:conditional": "none @ destination"} if dest else {})}
+
+
+LATO = {0: "", 1: ":forward", -1: ":backward"}
+# dove grafo-nm.yml mette il motore che farà la mappa
+MOTORE = os.path.join(os.path.dirname(os.path.abspath(__file__)), *[".."] * 3, "engine", "engine-core", "src", "main", "kotlin", "it", "navmaster", "engine", "profile")
+
+
+def di_prima(e):
+    """Le etichette di un senso solo per un motore che non legge ancora i limiti senso per senso (prima di WayDirections.kt). Di una massa senza deroga
+    chiuderebbe i due sensi, o nessuno: diventa «solo destinazione» in quel senso. Le misure le ignora: restano, non fanno danno."""
+    for k in list(e):
+        s = k.rsplit(":", 1)[-1]
+        if s in ("forward", "backward") and k.startswith(("maxweight:", "maxweightrating:hgv:")):
+            b = f"maxweightrating:hgv:{s}"; v = e.pop(k); e = {**e, b: v, b + ":conditional": "none @ destination"}
+    return e
 
 
 MISURE = {"altezza": ("maxheight", "maxheight:physical"), "lunghezza": ("maxlength",), "larghezza": ("maxwidth", "maxwidth:physical")}
@@ -395,14 +448,15 @@ MISURE = {"altezza": ("maxheight", "maxheight:physical"), "lunghezza": ("maxleng
 CAMION_M = {"altezza": 4.2, "lunghezza": 18.8, "larghezza": 2.6}
 
 
-def sciolto(tag, r):
+def sciolto(tag, r, verso=0):
     """La deroga da aggiungere quando la mappa ha già lo stesso divieto senza quella che la fonte ufficiale scrive: chi va a consegnare lì non arriverebbe
     più. Sul limite di peso (B320 in Austria) non sui ponti, dove può essere di portata; su `hgv=no` anche lì, perché la portata ha un'etichetta sua
     (B159 nel centro di Bischofshofen, 28/12/2026: «ausgenommen Ziel- und Quellverkehr»), ma non se la fonte parla solo di camion più pesanti."""
     if r["tipo"] not in ("massa", "camion") or r["eccetto"] != "destinazione" or r.get("orari") or r.get("_verifica"): return {}
     e, t, v = {}, r.get("t") or 0, tonnellate(tag.get("maxweight"))
-    if v and abs(v - t) < .01 and "maxweight:conditional" not in tag and tag.get("bridge") in (None, "no"): e["maxweight:conditional"] = "none @ destination"
-    if tag.get("hgv") == "no" and "hgv:conditional" not in tag and t <= 7.5: e["hgv:conditional"] = "yes @ destination"
+    k, h = (f"{x}{LATO[verso]}:conditional" for x in ("maxweight", "hgv"))      # un divieto di un senso solo scioglie solo quel senso
+    if v and abs(v - t) < .01 and "maxweight:conditional" not in tag and k not in tag and tag.get("bridge") in (None, "no"): e[k] = "none @ destination"
+    if tag.get("hgv") == "no" and "hgv:conditional" not in tag and h not in tag and t <= 7.5: e[h] = "yes @ destination"
     return e
 
 
@@ -650,9 +704,24 @@ def noti(g, s, pietre, mie, per, luoghi, intera):
     return a
 
 
+def verso_le_mete(r, g, luoghi):
+    """Il senso di un tratto di cui la fonte dice solo dove va («SS361 … direzione Macerata»): 1 se i posti nominati stanno dalla parte dei km che crescono, -1
+    dall'altra, 0 se non si capisce o i posti stanno uno di qua e uno di là. Si guarda se il posto è più vicino a chi prosegue o a chi torna indietro."""
+    if g.lunga < 10: return 0
+    a, b = r["km"]; versi = set(); punto = lambda km: g.taglia(*(lambda s: (s, s + 2))(min(max(g.metro(km)[0], 0), g.lunga - 5)))[0]
+    su, giu, qui = punto(b + META_KM), punto(a - META_KM), punto((a + b) / 2)
+    for m in r.get("mete", ()):
+        # di un nome vale il posto più vicino: di Macerata ce n'è una, di San Giovanni cento
+        p = min(luoghi.get(posto(m), ()), key=lambda p: geo.metri(p, qui), default=None)
+        if not p or geo.metri(p, qui) > META_MAX_M: return 0
+        d = geo.metri(p, giu) - geo.metri(p, su); versi.add(1 if d > META_KM * 500 else -1 if d < -META_KM * 500 else 0)
+    return versi.pop() if len(versi) == 1 else 0
+
+
 def linee_dai_km(r, righelli, vie_strada):
     """Le linee di un divieto dato a km, cominciando dal troncone che ha un punto noto più vicino."""
-    if getattr(righelli[0], "intera", False): return [righelli[0].punti] if copre_tutta(r, righelli[0]) else []
+    # tutta la strada, senza sapere da che parte crescono i km: un divieto di un senso solo non si può mettere
+    if getattr(righelli[0], "intera", False): return [righelli[0].punti] if copre_tutta(r, righelli[0]) and not r["verso"] else []
     a, b = r["km"]; manca, out = [(a, b)], []
     for g in sorted(righelli, key=lambda g: max(g.metro(a)[1], g.metro(b)[1])):
         k0, k1 = sorted((g.km_di(0), g.km_di(g.lunga))); resto = []
@@ -703,8 +772,12 @@ def principale(pbf, punti, file, fuori, rapporto=None):
         for s in v.sigle: per.setdefault(s, []).append(v)
     for r in divieti:
         if a_km(r):
-            g = rig.get(sigla(r["strada"])); r["linee"] = linee_dai_km(r, g, [v for x in (sigla(r["strada"]), *parenti(sigla(r["strada"]))) for v in per.get(x, ())]) if g else []; r["_km"] = True
+            g = rig.get(sigla(r["strada"]))
+            if g and r.get("mete") and not getattr(g[0], "intera", False): r["verso"] = verso_le_mete(r, min(g, key=lambda x: max(x.metro(k)[1] for k in r["km"])), luoghi)
+            r["linee"] = linee_dai_km(r, g, [v for x in (sigla(r["strada"]), *parenti(sigla(r["strada"]))) for v in per.get(x, ())]) if g else []; r["_km"] = True
     rete = Rete(vie); righe = []; duri, sciolti = set(), []; cartelli.stende(divieti, rete, sigla)
+    vecchio = os.path.isdir(MOTORE) and not os.path.exists(os.path.join(MOTORE, "WayDirections.kt"))
+    if vecchio: print("AVVISO il motore di questa mappa non legge i limiti senso per senso: i divieti senza deroga di un senso solo diventano «solo destinazione»")
     confini = dogane(pbf) if any(r.get("fonte") == "kozut" for r in divieti) else []
     for r in divieti:
         if not r["linee"]: righe.append((r, "non collocato", 0, 0, "", "")); continue
@@ -723,18 +796,19 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             c = corsie(r, v, i, confini); q = {**r, "_verifica": True} if c == "via" else {**r, "eccetto": "non detto"} if c else r
             if c: r["_corsie"] = c
             e = etichette({**v.tag, **v.coperti.get(i, {})}, q, verso)
+            if vecchio and verso: e = di_prima(e)
             if e: v.coperti.setdefault(i, {}).update(e); nuovo += l
             # anche dove il divieto c'era già: la mappa di solito non dice chi passa lo stesso
             if e or not r.get("_verifica") and quale(v.tag, r) in ("uguale", "altro") and not c: scrivi_eccezioni(v.coperti.setdefault(i, {}), r)
             if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica"): duri.add((v.id, i))
-            if d := sciolto(v.tag, q): sciolti.append((v, i, d, q))
+            if d := sciolto(v.tag, q, verso): sciolti.append((v, i, d, q, verso))
             segna_zona(v, i, q, verso)
         esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
-        if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r.get("_corsie") == "via" or r["tipo"] in cartelli.DURI and (r["eccetto"] or r["verso"])): esito = "da verificare"
+        if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r.get("_corsie") == "via" or r["tipo"] in cartelli.DURI and r["eccetto"]): esito = "da verificare"
         r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
         righe.append((r, esito, m_tot, nuovo, max(det, key=det.get) if det else "", (r["linee"][0][0], r["linee"][-1][-1])))
     m = 0.0
-    for v, i, d in [x[:3] for x in sciolti] + rammenda(vie, sciolti, duri):
+    for v, i, d in [x[:3] for x in sciolti] + rammenda(vie, [x[:4] for x in sciolti if not x[4]], duri):
         c = v.coperti.setdefault(i, {})
         # un altro divieto ufficiale senza deroga sullo stesso pezzo vince
         if (v.id, i) in duri: continue

@@ -148,7 +148,14 @@ def ungheria(leggi):
                             linee=x["geometry"]["coordinates"], tipo={"39": "asse", "43": "camion"}.get(segno, "massa"), t=t_,
                             eccetto="destinazione" if dest else "autorizzati" if "engedel" in e else None, solo_camion=segno == "44",
                             orari=f"{int(ore[1]):02d}:00-{int(ore[2]) % 24:02d}:00" if ore else None, testo=ecc))
-    return {"kozut": (list({x["id"]: x for x in out}.values()), scarti)}
+    # il registro scrive i due sensi in due righe uguali, «1» verso i km che crescono e «2» contro: chi non ha la gemella vale in un senso solo (la 84 a
+    # Sopron, km 128,8-129,1). Le altre restano dei due sensi, come se fossero una
+    out = list({x["id"]: x for x in out}.values()); gemelle = {}; chiave = lambda r: (r["strada"], *r["km"], r["tipo"], r.get("t"), r.get("orari"))
+    for r in out: gemelle.setdefault(chiave(r), set()).add(r["id"].rsplit(" ", 1)[1])
+    for r in out:
+        s = gemelle[chiave(r)]
+        if s in ({"1"}, {"2"}): r["verso"] = 1 if s == {"1"} else -1
+    return {"kozut": (out, scarti)}
 
 
 # ---------------------------------------------------------------- Austria
@@ -202,6 +209,10 @@ def austria_alta(leggi):
     return out, scarti
 
 
+# Il nome dice un senso («Richtung Osten»), il disegno l'altro, e il divieto gemello non c'è. Senza l'ordinanza non si sa chi ha ragione: vale nei due sensi.
+GIP_DUBBI = ("AT3_KU_14_01_16", "AT3_KR_ME_19_01_2", "AT5_SL_26_01", "AT7_IL_26_02_3", "AT1_BL_12_01_2")
+
+
 def austria_gip(alta):
     """L'archivio nazionale GIP, che gip.py ha già ridotto in at-gip.json.gz. `alta`: le strade che l'elenco dell'Alta Austria dà già, e meglio. Non le ha
     tutte: B147, B156 e L505 del distretto di Braunau (ordinanze del 27/04/2020, 7,5 t nei due sensi) ci mancavano il 28/12/2026."""
@@ -213,7 +224,7 @@ def austria_gip(alta):
         if r["codice"].startswith("AT4") and r["strada"] in alta: continue
         if re.search(r"zeitlich|nachtfahr|sommer|winter|\buhr\b", n): scarti.append(r["nome"]); continue
         t = re.search(r"(?:uber|mehr als|>|gesamtgewicht von)\s*([\d,]+)\s?t", n); t = numero(t[1]) if t else {1: 3.5, 2: 7.5}.get(r["classe"])
-        out.append(riga("gip", r["id"], strada=r["strada"], t=t, tipo="massa" if t else "camion", linee=r["linee"], verso=r["verso"], eccetto="destinazione", solo_camion=bool(t), testo=f"{r['codice']} {r['nome']}"[:170], **con_zona(zz, r["nome"])))
+        out.append(riga("gip", r["id"], strada=r["strada"], t=t, tipo="massa" if t else "camion", linee=r["linee"], verso=0 if any(re.search(rf"\b{x}\b", r["codice"]) for x in GIP_DUBBI) else r["verso"], eccetto="destinazione", solo_camion=bool(t), testo=f"{r['codice']} {r['nome']}"[:170], **con_zona(zz, r["nome"])))
     return out, scarti
 
 
@@ -245,25 +256,36 @@ MERCI_IT = r"trasporto (?:di )?merci|trasportano merci|autocarri|autotreni|autoa
 STRADA_IT = re.compile(r"\b(SS|SP|SR|NSA|SGC|R\.\s?A\.|RA|A)\s*(\d+)\b((?:(?!\b(?:SS|SP|SR|NSA|SGC)\s*\d)[^,;])*?)\s(?:dal|al) km\s*(\d+)\+(\d+)(?:\s+al km\s*(\d+)\+(\d+))?(?=([^;]{0,90}))")
 
 
+META_IT = r"\b(?:dir(?:ezione|\.)|verso|senso di marcia)\s*([a-z']{4,})"
+
+
+def anas_mete(dopo):
+    """I posti verso cui vale un tratto, quando il nome della strada non dice da che parte crescono i km: «SS361 … direzione Macerata». Li cerca colloca.py
+    sulla mappa. Niente se la frase vale nei due sensi o ne nomina due."""
+    if re.search(r"entramb[ei]|ambo |ambedue|ambi i|due sensi|doppio senso", dopo) or re.search(META_IT + r" ed? [a-z']{4,}", dopo): return []
+    return sorted(set(re.findall(META_IT, dopo)) - {"monte", "valle", "mare", "nord", "sud", "opposta", "opposto", "obbligatoria"})
+
+
 def anas_verso(nome, dopo):
     """Il senso di un tratto: 1 verso i km che crescono, -1 il contrario, 0 tutti e due. «A19 PALERMO - CATANIA … direzione Palermo»: i km partono dal
     primo nome, quindi si va verso i km più bassi."""
-    if re.search(r"entramb[ei]|ambo |ambedue|ambi i", dopo): return 0
+    if re.search(r"entramb[ei]|ambo |ambedue|ambi i|due sensi|doppio senso", dopo): return 0
     if "decrescente" in dopo or "carreggiata sinistra" in dopo: return -1
     if "crescente" in dopo or "carreggiata destra" in dopo: return 1
-    capi = [x.split() for x in piatto(nome).split(" - ")]; mete = re.findall(r"\bdir(?:ezione|\.)\s*([a-z']{4,})", dopo)
-    if len(capi) != 2 or not mete or re.search(r"\bdir(?:ezione|\.)\s*[a-z']+ e [a-z']{4,}", dopo): return 0
+    capi = [x.split() for x in piatto(nome).split(" - ")]; mete = re.findall(META_IT, dopo)
+    if len(capi) != 2 or not mete or re.search(META_IT + r" ed? [a-z']{4,}", dopo): return 0
     v = {-1 if m in capi[0] else 1 if m in capi[1] else 0 for m in mete}
     return v.pop() if len(v) == 1 else 0
 
 
-# un divieto su queste corsie non è un divieto sulla strada: il camion viaggia a destra
-CORSIA_ALTRA = re.compile(r"\bsull[ae]? (?:corsi[ae] di (?:sorpasso|sinistra|emergenza|accelerazione|decelerazione)|ramp[ae])")
+# un divieto su queste corsie non è un divieto sulla strada: il camion viaggia a destra. Nemmeno quello di uno svincolo o del sottopasso (28/12/2026: i 7 t
+# delle rampe di Civitavecchia chiudevano la SS698, i 3,9 m di un sottopasso la SS348 Feltrina che gli passa sopra)
+CORSIA_ALTRA = re.compile(r"\b(?:sull[ae]? (?:corsi[ae] di (?:sorpasso|sinistra|emergenza|accelerazione|decelerazione)|ramp[ae])|(?:sull[oae]?|sugli|sul|nel) (?:svincol[oi]|sottopass[oi]|complanar[ei]))")
 CORSIA_SUA = re.compile(r"tutte le corsie|corsi[ae] di (?:marcia|destra)")
 
 
 def anas_strade(testo):
-    """I tratti di una frase ANAS: (strada, da km, a km, verso). Quelli su una corsia che il camion non usa restano fuori (SS47 Valsugana, 28/12/2026:
+    """I tratti di una frase ANAS: (strada, da km, a km, verso, mete). Quelli su una corsia che il camion non usa restano fuori (SS47 Valsugana, 28/12/2026:
     3,5 t sulla sola corsia di sorpasso, a destra si passa fino a 44 t)."""
     out = []
     for m in STRADA_IT.finditer(testo):
@@ -271,7 +293,10 @@ def anas_strade(testo):
         a = int(m[4]) + int(m[5]) / 1000; b = int(m[6]) + int(m[7]) / 1000 if m[6] else a
         dopo = piatto(re.split(r"\b(?:SS|SP|SR|R\.A\.|NSA|SGC|A) ?\d", testo[m.start(8):m.start(8) + 320])[0])
         if CORSIA_ALTRA.search(dopo) and not CORSIA_SUA.search(dopo): continue
-        out.append((re.sub(r"[.\s]", "", m[1]) + m[2] + (re.sub(r"[\s/]", "", su[1].lower()) if su else ""), min(a, b), max(a, b), anas_verso(m[3], dopo)))
+        v = anas_verso(m[3], dopo); mete = [] if v else anas_mete(dopo)
+        # «dal km 81 al km 78, direzione Civitavecchia»: i km sono scritti nel verso di marcia
+        if not v and a > b and len(mete) == 1: v, mete = -1, []
+        out.append((re.sub(r"[.\s]", "", m[1]) + m[2] + (re.sub(r"[\s/]", "", su[1].lower()) if su else ""), min(a, b), max(a, b), v, mete))
     return out
 
 
@@ -296,7 +321,10 @@ def anas(leggi):
         for pezzo in re.split(r"L'Ordinanza sarà applicata all[ae] seguent[ei] tratt[ae]:?|L'Ordinanza sarà applicata alla tratta", pulito(o["RIEPILOGO"]))[1:]:
             testa, _, coda = pezzo.partition("attuando i seguenti provvedimenti")
             pp = piatto(coda)
-            if "divieto di transito" not in pp: continue
+            # «chiusura al traffico … interesserà i veicoli sopra 3,5 t» è un divieto di transito scritto in un altro modo (SS16 al km 307, 760/2026/AN)
+            if "divieto di transito" not in pp and "chiusura al traffico" not in pp: continue
+            # «divieto di transito, divieto di sorpasso» in un'ordinanza che spiega solo il sorpasso: chiudeva ai camion la SS685 (749/2026/AN)
+            if "divieto di sorpasso" in pp and "divieto di sorpasso" in piatto(testa) and "transito" not in piatto(testa): scarti.append(f"{o['NUMERO_ORDINANZA']}: solo divieto di sorpasso"); continue
             chi = pp.partition("interessera")[2]
             # «tutti gli utenti tranne i veicoli sopra le 7,5 t» è una strada tenuta aperta ai soli camion, non un divieto per loro
             chi = re.sub(r"tranne tutti veicoli.*?superiore a [\d.,]+\s?(?:t|m)\b", " ", chi)
@@ -318,10 +346,10 @@ def anas(leggi):
             if not ecc and re.search(r"(?:non riguarda|esclus|eccezione|eccett|tranne)[^.]{0,80}(?:carico e scarico|resident|frontist|destinat|dirett[ie] )", oggetto): ecc = "destinazione"
             tr = anas_strade(testa)
             if not tr: scarti.append(f"{o['NUMERO_ORDINANZA']}: tratto non letto: {testa[:110]}")
-            for (s, a, b, v), (tipo, quanto) in ((x, y) for x in tr for y in limiti):
+            for (s, a, b, v, mete), (tipo, quanto) in ((x, y) for x in tr for y in limiti):
                 misura = quanto.get("t") or quanto.get("m") or ""
                 out.append(riga("anas", f"{o['NUMERO_ORDINANZA']} {s} {a:.3f}-{b:.3f} {tipo} {misura} {v}{' ' + ore[1] if ore else ''}", strada=s, km=[round(a, 3), round(b, 3)],
-                                tipo=tipo, verso=v, eccetto=ecc, orari="-".join(ore.groups()) if ore else None, dal="-".join(reversed(dal.groups())) if dal else None,
+                                tipo=tipo, verso=v, mete=mete, eccetto=ecc, orari="-".join(ore.groups()) if ore else None, dal="-".join(reversed(dal.groups())) if dal else None,
                                 fino="-".join(reversed(fine.groups())) if fine else None, testo=f"Ordinanza {o['NUMERO_ORDINANZA']}", **quanto))
     return list({x["id"]: x for x in out}.values()), scarti
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Le prove della raccolta dei divieti, senza rete: lettori su righe vere accorciate, righello su una strada inventata,
 e il giro completo su una mappa piccola. Uso: prove.py (serve pyosmium)."""
-import contextlib, io, json, os, re, sys, tempfile
+import contextlib, io, json, math, os, re, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import aperti, cartelli, colloca, geo, raccogli, zone
+import aperti, base, cartelli, colloca, geo, raccogli, zone
 
 M = 1 / 111195.0        # un metro in gradi di latitudine
 
@@ -16,16 +16,16 @@ def vicino(a, b, eps): assert abs(a - b) <= eps, f"{a} invece di {b}"
 
 def prova_anas_tratti():
     t = raccogli.anas_strade("SS 624 PALERMO - SCIACCA dal km 14+300 al km 20+300 entrambe")
-    assert t == [("SS624", 14.3, 20.3, 0)], t
+    assert t == [("SS624", 14.3, 20.3, 0, [])], t
     assert raccogli.anas_strade("SS 73 BIS DI BOCCA TRABARIA dal km 50+200 al km 50+350 su tutte le corsie")[0][0] == "SS73bis"
-    assert raccogli.anas_strade("R.A. 13 RACCORDO AUTOSTRADALE A/4 - TRIESTE dal km 16+162 al km 17+020")[0] == ("RA13", 16.162, 17.02, 0)
+    assert raccogli.anas_strade("R.A. 13 RACCORDO AUTOSTRADALE A/4 - TRIESTE dal km 16+162 al km 17+020")[0] == ("RA13", 16.162, 17.02, 0, [])
     due = raccogli.anas_strade("SS 280 DEI DUE MARI dal km 18+640 al km 21+400 su tutte le corsie , direzione LT-CZ SS 280 DEI DUE MARI dal km 23+600 al km 20+100")
     assert [x[:3] for x in due] == [("SS280", 18.64, 21.4), ("SS280", 20.1, 23.6)], due
     # i due sensi della stessa autostrada, scritti di fila; e il senso detto col nome della città
     due = raccogli.anas_strade("A91 ROMA - AEROPORTO DI FIUMICINO dal km 4+800 al km 1+100 su tutte le corsie , Carreggiata direzione Roma A91 ROMA - AEROPORTO DI FIUMICINO dal km 1+100 al km 4+800 su tutte le corsie , Carreggiata direzione Fiumicino")
-    assert due == [("A91", 1.1, 4.8, -1), ("A91", 1.1, 4.8, 1)], due
+    assert due == [("A91", 1.1, 4.8, -1, []), ("A91", 1.1, 4.8, 1, [])], due
     a19 = "A19 PALERMO - CATANIA dal km 103+500 al km 119+500 su tutte le corsie , interdizione al transito per i veicoli con altezza superiore a 3,9m. dallo svincolo di Caltanissetta allo svincolo di Enna, nella carreggiata in direzione Palermo"
-    assert raccogli.anas_strade(a19) == [("A19", 103.5, 119.5, -1)] and raccogli.anas_strade(a19.replace("nella carreggiata in direzione Palermo", "in entrambe le carreggiate"))[0][3] == 0
+    assert raccogli.anas_strade(a19) == [("A19", 103.5, 119.5, -1, [])] and raccogli.anas_strade(a19.replace("nella carreggiata in direzione Palermo", "in entrambe le carreggiate"))[0][3] == 0
     # la SS4 qui è solo il nome dello svincolo
     tre = "SS 685 DELLE TRE VALLI UMBRE dal km 0+000 al km 3+740 su tutte le corsie , divieto di sorpasso, svincolo SS4 'Via Salaria a Viadotto Lama) SS 685 DELLE TRE VALLI UMBRE dal km 3+740 al km 4+480 su tutte le corsie"
     assert [x[:3] for x in raccogli.anas_strade(tre)] == [("SS685", 0.0, 3.74), ("SS685", 3.74, 4.48)], raccogli.anas_strade(tre)
@@ -34,8 +34,26 @@ def prova_anas_tratti():
     assert raccogli.anas_strade(ss47) == [] and len(raccogli.anas_strade(ss47.replace("di sorpasso", "di marcia"))) == 1
 
 
-def ordine(coda, n="1/2026/XX"):
-    return {"ID": n, "NUMERO_ORDINANZA": n, "RIEPILOGO": "L'Ordinanza sarà applicata alla tratta SS 1 AURELIA dal km 1+000 al km 2+000 su tutte le corsie , attuando i seguenti provvedimenti: " + coda}
+def prova_anas_senso():
+    """Da che parte vale un'ordinanza, nelle parole vere di ANAS (29/12/2026)."""
+    s = lambda t: [x[3:] for x in raccogli.anas_strade(t)]
+    assert s("SS 1 AURELIA dal km 81+000 al km 78+000 su tutte le corsie , Direzione Civitavecchia") == [(-1, [])]
+    assert s("SS 361 SEPTEMPEDANA dal km 11+000 al km 11+550 sulla corsia di marcia , direzione Macerata") == [(0, ["macerata"])]
+    assert s("SS 3 FLAMINIA dal km 1+000 al km 2+000 in entrambe le direzioni, dir. Roma") == [(0, [])] == s("SS 3 FLAMINIA dal km 1+000 al km 2+000 , direzione Roma e Fano")
+    # una rampa, il sottopasso e le complanari non sono la strada; «dallo svincolo» e «in prossimità dello svincolo» sì
+    for via in ("sullo svincolo in uscita , Direzione A12", "sul sottopasso", "sulle complanari", "sulla rampa di ingresso"): assert s(f"SS 698 DEL PORTO dal km 7+250 al km 7+250 {via}") == [], via
+    for via in ("in prossimità dello svincolo di Fano", "dallo svincolo di Fano allo svincolo di Orte"): assert len(s(f"SS 3 FLAMINIA dal km 7+250 al km 8+250 su tutte le corsie , {via}")) == 1, via
+
+
+def prova_mete():
+    """«Direzione Rimini»: i km crescono verso nord, Rimini sta a nord. Un posto di traverso, o lontano, non dice niente."""
+    g = colloca.Righello([via(1, [(i, (12.0, 43.0 + i * 1000 * M)) for i in range(31)], ref="SS258")]); assert g.tara([(m * 1000, m, 80, 1) for m in (1, 15, 29)]); L = {"RIMINI": [(12.05, 43.4)], "SANSEPOLCRO": [(12.0, 42.9)], "URBINO": [(12.4, 43.0 + 15000 * M)], "PARIGI": [(2.3, 48.8)]}
+    v = lambda *m: colloca.verso_le_mete({"km": [14.8, 15.2], "mete": list(m)}, g, L)
+    assert v("rimini") == 1 and v("sansepolcro") == -1 and v("urbino") == 0 == v("parigi") == v("toscana") == v("rimini", "sansepolcro") and v("rimini", "rimini") == 1
+
+
+def ordine(coda, n="1/2026/XX", dove="su tutte le corsie , "):
+    return {"ID": n, "NUMERO_ORDINANZA": n, "RIEPILOGO": f"L'Ordinanza sarà applicata alla tratta SS 1 AURELIA dal km 1+000 al km 2+000 {dove}attuando i seguenti provvedimenti: " + coda}
 
 
 class Finta:
@@ -67,6 +85,13 @@ def prova_anas_divieti():
     assert {(x["tipo"], x["m"]) for x in r} == {("lunghezza", 13), ("altezza", 3.2)}, r
     # le sole merci pericolose non sono tutti i camion
     assert anas_di("divieto di transito a partire dal 10/12/2026 Interesserà: veicoli che trasportano merci pericolose") == []
+    # lo stesso divieto scritto «chiusura al traffico» (SS16 al km 307); una chiusura per tutti non è un divieto ai camion
+    r = anas_di("chiusura al traffico a partire dal 04/12/2026 fino al 31/05/2027 Interesserà: tutti gli autoveicoli veicoli aventi massa superiore a 3,5t", "chiusura al traffico a partire dal 04/12/2026 Interesserà: tutti gli utenti")
+    assert [x["t"] for x in r] == [3.5], r
+    # un'ordinanza che parla solo di sorpasso (SS685): il «divieto di transito» delle caselle non conta
+    pag = lambda r: json.dumps({"esito": True, "tot_pagine": 1, "results": r}).encode()
+    o = lambda dove: raccogli.anas(Finta(**{"it-anas-T1.json": pag([ordine("divieto di transito divieto di sorpasso autoveicoli a partire dal 03/12/2026 Interesserà: tutti veicoli aventi massa superiore a 3,5t", dove=dove)]), "it-anas-E1.json": pag([])}))
+    assert o("su tutte le corsie , divieto di sorpasso, da Viadotto Lama a confine ")[0] == [] and len(o("su tutte le corsie , ")[0]) == 1
     assert [x["tipo"] for x in anas_di("divieto di transito a partire dal 10/12/2026 Interesserà: veicoli che trasportano merci")] == ["camion"]
     # valida solo con la neve: SS650, SS16 e SS17 in Molise e Abruzzo. L'oggetto dice anche chi può passare lo stesso (SS210)
     o = ordine("divieto di transito a partire dal 01/01/2026 Interesserà: tutti veicoli che trasportano merci con massa complessiva superiore a 7.5t", "1/2026/XX")
@@ -181,7 +206,7 @@ def prova_cartelli():
 
     # un'altezza da sola vale nel punto, nei due versi; su una strada grande, o una lunghezza in un verso solo, non chiude
     h = {"id": "h", "fonte": "x", "punto": [9.00005, 46.0 + 100 * M], "rotta": 0, "tipo": "altezza", "m": 3.5, "eccetto": None, "verso": 0}
-    for classe, tipo, verso, metri, chiude in (("tertiary", "altezza", 0, 40, True), ("primary", "altezza", 0, 40, False), ("tertiary", "lunghezza", 1, 300, False)):
+    for classe, tipo, verso, metri, chiude in (("tertiary", "altezza", 0, 40, True), ("primary", "altezza", 0, 40, False), ("tertiary", "lunghezza", 1, 300, True)):
         k = [colloca.Via(v.id, v.nodi, v.punti, {**v.tag, "highway": classe}) for v in vie]; f = {**h, "tipo": tipo}
         cartelli.stende([f], colloca.Rete(k), colloca.sigla); assert f["verso"] == verso, f; vicino(geo.lunga(f["linee"][0]), metri, 5)
         assert bool(colloca.etichette({}, f, f["verso"])) == chiude, (classe, tipo)
@@ -442,7 +467,6 @@ def prova_etichette():
     assert e({"maxweight": "3.5"}, r(), 0) == {} and e({"maxweight": "20"}, r(), 0) == {"maxweight": "7.5"}
     assert e({"hgv": "no"}, r(), 0) == {}
     assert e({}, r(solo_camion=True, eccetto="destinazione"), 0) == {"maxweightrating:hgv": "7.5", "maxweightrating:hgv:conditional": "none @ destination"}
-    assert "maxweightrating:hgv:backward" in e({}, r(), -1)
     assert e({}, r(orari="22:00-05:00"), 0) == {"hgv:conditional": "no @ (22:00-05:00)"}
     assert e({}, {"tipo": "altezza", "m": 3.2, "eccetto": None}, 0) == {"maxheight": "3.2"}
     assert e({}, {"tipo": "lunghezza", "m": 12.0, "eccetto": "autorizzati"}, 0) == {}
@@ -456,6 +480,114 @@ def prova_etichette():
     assert not f({"maxweight": "7.5"}, orari="22:00-05:00") and not colloca.sciolto({"maxweight": "7.5"}, r(eccetto="non detto")) and not f({"maxweight": "7.5", "maxweight:conditional": "none @ delivery"})
     assert f({"hgv": "no", "bridge": "yes"}) == {"hgv:conditional": "yes @ destination"} == f({"hgv": "no"}, t=None) and f({"maxweight": "7.5"}) == {"maxweight:conditional": "none @ destination"}
     assert not f({"hgv": "no"}, t=26) and not f({"hgv": "no", "hgv:conditional": "yes @ delivery"}) and not f({"hgv": "destination"}) and not colloca.sciolto({"hgv": "no"}, r(eccetto="autorizzati"))
+
+
+# ---------------------------------------------------------------- il senso di marcia, fonte per fonte (29/12/2026)
+
+def prova_senso_francia():
+    # DiaLog: ogni linea dice per chi vale. «opposite» si gira, e chi vale in un senso solo sta in una riga sua
+    g = lambda s, x: '<dx:geoJsonGeometry>{&quot;type&quot;:&quot;LineString&quot;,&quot;coordinates&quot;:[[%s,48.39],[%s,48.39]]}</dx:geoJsonGeometry>\n  <dx:directionRelativeOnLinearSection>%s</dx:directionRelativeOnLinearSection>' % (x, x + .01, s)
+    t = ('<trafficRegulationOrder id="o1" version="1"><com:value>D107</com:value><trafficRegulation><accessRestrictionType>noEntry</accessRestrictionType>'
+         f'<conditions>{g("both", 2.1)}{g("aligned", 2.2)}{g("opposite", 2.3)}</conditions><conditions><negate>false</negate><com:vehicleType>heavyGoodsVehicle</com:vehicleType>'
+         '<com:grossVehicleWeight>12</com:grossVehicleWeight></conditions></trafficRegulation></trafficRegulationOrder>')
+    r, _ = aperti.dialog(t); assert [(x["id"], x["verso"], [round(l[0][0], 2) for l in x["linee"]]) for x in r] == [("dialog:o1-0-massa", 0, [2.1]), ("dialog:o1-0-massa+", 1, [2.2, 2.31])], r
+    # BD TOPO: ogni carreggiata è un tratto, col suo senso
+    f = [{"properties": {"cleabs": s or "x", "restriction_de_poids_total": 7.5, "sens_de_circulation": s}, "geometry": {"type": "LineString", "coordinates": [[2.0, 48.0], [2.01, 48.0]]}} for s in ("Double sens", "Sens direct", "Sens inverse", "Sans objet", None)]
+    o = aperti.francia(Finta(**{"fr-bdtopo-quanti.xml": b'numberMatched="5"', "fr-bdtopo-0.json": json.dumps({"features": f}).encode()}))
+    assert [x["verso"] for x in o["bdtopo"][0]] == [0, 1, -1, 0, 0], o
+
+
+def prova_senso_olanda():
+    """Il tratto dice per ogni senso se l'auto passa e il camion no; il cartello NDW dice a quale dei due parla."""
+    tratto = lambda i, ah, vh, at, vt: {"properties": {"wvk_id": i, "auto_h": ah, "vrchtt_h": vh, "auto_t": at, "vrchtt_t": vt}, "geometry": {"type": "LineString", "coordinates": [[6.0, 52.0], [6.01, 52.0]]}}
+    cart = lambda w, d, t: {"properties": {"roadSectionId": w, "drivingDirection": d, "supplementarySigns": [{"text": t}]}}
+    vuoto = json.dumps({"features": []}).encode(); p = {f"nl-{x}.json": vuoto for x in ("lastbeperkingen", "aslastbeperkingen", "hoogtebeperkingen", "lengtebeperkingen", "cartelli-C7B", "cartelli-C17", "cartelli-C21")}
+    p["nl-cartelli-C7.json"] = json.dumps({"features": [cart(2, "FORTH", "uitgezonderd bestemmingsverkeer"), cart(3, "BACK", "uitgezonderd bestemmingsverkeer")]}).encode()
+    # 1 i due sensi; 2 e 3 solo «heen» su una strada a due sensi; 4 una carreggiata sola (nell'altro senso non va nessuno)
+    p["nl-verkeerstypen.json"] = json.dumps({"features": [tratto(1, "J", "N", "J", "N"), tratto(2, "J", "N", "J", "J"), tratto(3, "J", "N", "J", "J"), tratto(4, "N", "N", "J", "N")]}).encode()
+    r = aperti.olanda(Finta(**p))["nl-verkeerstypen"][0]
+    assert [(x["verso"], x["eccetto"]) for x in r] == [(0, "non detto"), (1, "destinazione"), (1, "non detto"), (-1, "non detto")], r      # la deroga del 3 è scritta per chi viene dall'altra parte
+
+
+def prova_senso_altre():
+    # Navarra: i km stanno sempre in ordine, il senso è nella sua colonna
+    t = "".join(f"<tr><td>{x}</td><td>1,0</td><td>5,0</td><td>{s}</td></tr>" for x, s in (("NA-1", "Descendente"), ("NA-2", "Ascendente"), ("NA-3", "Ambos sentidos")))
+    r, _ = aperti.boe_navarra(f'<bloque id="a" titulo="ANEXO VIII"><table>{t}</table></bloque>'); assert [(x["strada"], x["verso"]) for x in r] == [("NA1", -1), ("NA2", 1), ("NA3", 0)], r
+    # la N-121-C, vietata a chi va verso Tarazona: le pietre crescono da Tudela (km 2, 42.046) a Tarazona (km 14, 41.961)
+    c = "4 o más ejes, entre el 1 de enero y el 31 de diciembre, en la carretera N-121-C, entre los P.K. 1,85 y 4,00"
+    assert [(x["km"], x["verso"]) for y in (c + ", sentido Tarazona.", c + ".") for x in aperti.boe_navarra('<bloque id="a" titulo="ANEXO VIII"></bloque>' + y)[0]] == [([1.85, 4.0], 1), ([1.85, 4.0], 0)]
+    # Ungheria: due righe uguali, 1 e 2, sono i due sensi; una sola è un senso solo
+    riga = lambda via, pk, a="1 + 0", b="2 + 0": {"properties": {"SULYKTIP_L": "x (38)", "SULYKORL": 7.5, "SULYKIEG": "", "SULYKTIPP2": None, "SULYKORLP1": None, "SULYKIEGP1": None, "KSZAM": via, "KSZELV": a, "VSZELV": b, "PKOD": pk}, "geometry": {"coordinates": [[[19, 47], [19.01, 47]]]}}
+    f = [riga("84", 1), riga("85", 2), riga("86", 1), riga("86", 2), riga("87", None)] + [riga(str(1000 + i), 0) for i in range(1500)]
+    r = raccogli.ungheria(Finta(**{"hu.js": ("var x = " + json.dumps({"features": f}) + ";").encode()}))["kozut"][0]
+    assert {(x["strada"], x["verso"]) for x in r if x["strada"] in ("84", "85", "86", "87")} == {("84", 1), ("85", -1), ("86", 0), ("87", 0)}, r[:5]
+    # un cartello che guarda a nord ha rotta 0: non è «senza direzione»
+    assert base.riga("x", 1, rotta=0)["rotta"] == 0 and "rotta" not in base.riga("x", 1, rotta=None)
+    # Lituania: «ONE_DIRECTION» non dice quale, la linea segue i km. Vale la carreggiata su cui sta
+    p = json.dumps([{"_id": "a", "location": {"polyline": "55.0 24.0 55.0 24.1", "street": "A1 km 230", "direction": d}, "restrictions": [{"restrictionType": "weightLimit", "value": 20}]} for d in ("ONE_DIRECTION", "BOTH_DIRECTIONS")]).encode()
+    assert [(x["verso"], bool(x.get("solo_sotto"))) for x in aperti.lituania(Finta(**{"lt-limiti.json": p}))["lt-limiti"][0]] == [(0, True), (0, False)]
+
+
+def prova_senso_norvegia():
+    """Il registro parla del verso dei metri: serve la rete delle strade per sapere da che parte crescono. Qui crescono verso sud."""
+    rif = lambda m, ret=None, corsie=None: [{"kortform": f"FV12 S1D1 m{m}", "strekning": {"trafikantgruppe": "K"}, "metrertLokasjon": {"retning": ret, "kjørefelt": corsie or []}}]
+    og = lambda i, wkt, r, **e: {"id": i, "egenskaper": [{"id": int(k[1:]), "verdi": v} for k, v in e.items()], "geometri": {"wkt": wkt}, "lokasjon": {"vegsystemreferanser": r}, "relasjoner": {}}
+    f = lambda o: json.dumps({"objekter": o, "metadata": {"returnert": len(o)}}).encode(); p = "POINT (59.0 10.0)"
+    seg = [og(1, p, rif(100), _5530="306.5 - Forbudt for lastebil", _1894="Trafikk i metreringsretning"), og(2, p, rif(100), _5530="306.5 - Forbudt for lastebil", _1894="Trafikk mot metreringsretning"), og(3, p, rif(100), _5530="306.5 - Forbudt for lastebil")]
+    rete = [{"vegsystemreferanse": {"kortform": "FV12 S1D1 m0-300", "strekning": {"trafikantgruppe": "K", "fra_meter": 0, "til_meter": 300, "retning": "MED"}}, "geometri": {"wkt": "LINESTRING (59.001 10.0,58.999 10.0)"}}]
+    o = aperti.norvegia(Finta(**{**{f"no-{x}-0.json": f([]) for x in ("904", "856", "913", "96s", "591")}, "no-96-0.json": f(seg), "no-metri-0.json": f(rete)}))
+    assert [r.get("rotta") for r in o["no-cartelli"][0]] == [180, 0, None], o["no-cartelli"]
+    assert aperti.nvdb_lato(rif(1, corsie=["1", "3K"])) == 1 and aperti.nvdb_lato(rif(1, corsie=["2"])) == -1 and aperti.nvdb_lato(rif(1, corsie=["1", "2"])) == 0 == aperti.nvdb_lato(rif(1))
+
+
+def prova_senso_etichette():
+    """Un divieto di un senso solo si scrive nel suo senso: l'altro resta libero."""
+    e = colloca.etichette; r = lambda **k: {"tipo": "massa", "t": 7.5, "eccetto": None, "verso": 1, **k}; d = "none @ destination"
+    assert e({}, r(), 1) == {"maxweight:forward": "7.5"} and e({}, r(solo_camion=True), -1) == {"maxweight:backward": "7.5"}
+    assert e({}, r(eccetto="destinazione"), 1) == {"maxweightrating:hgv:forward": "7.5", "maxweightrating:hgv:forward:conditional": d}
+    # vietato ai camion, senza peso o da 3,5 t: mai «hgv=destination», che varrebbe nei due sensi
+    assert e({}, r(tipo="camion", t=None, eccetto="non detto"), -1) == {"maxweightrating:hgv:backward": "3.5", "maxweightrating:hgv:backward:conditional": d}
+    assert e({}, r(tipo="camion", t=3.5), 1) == {"maxweightrating:hgv:forward": "3.5"}
+    for tipo, k in (("altezza", "maxheight"), ("larghezza", "maxwidth"), ("lunghezza", "maxlength")): assert e({}, {"tipo": tipo, "m": 2.2, "eccetto": None}, -1) == {k + ":backward": "2.2"}
+    assert e({}, r(tipo="asse", t=8), 1) == {"maxaxleload:forward": "8"} and e({}, r(orari="22:00-05:00"), -1) == {"hgv:backward:conditional": "no @ (22:00-05:00)"}
+    # quello che la mappa dice già, nei due sensi o in questo; il limite dell'altro senso non conta
+    assert e({"maxweight": "3.5"}, r(), 1) == {} == e({"maxweight:forward": "3.5"}, r(), 1) == e({"hgv": "no"}, r(), 1) == e({"hgv:forward": "no"}, r(), 1) == e({"maxheight:forward": "3"}, {"tipo": "altezza", "m": 3.2, "eccetto": None}, 1)
+    assert e({"maxweight:backward": "3.5"}, r(), 1) and e({"hgv:backward": "no"}, r(), 1) and e({"hgv:backward:conditional": "no @ (22:00-05:00)"}, r(orari="22:00-05:00"), 1)
+    # la deroga di un senso solo non apre l'altro
+    q = {"tipo": "massa", "t": 7.5, "eccetto": "destinazione"}
+    assert colloca.sciolto({"maxweight": "7.5", "hgv": "no"}, q, 1) == {"maxweight:forward:conditional": d, "hgv:forward:conditional": "yes @ destination"} and colloca.sciolto({"maxweight": "7.5", "maxweight:forward:conditional": d}, q, 1) == {}
+    # il motore di prima non legge i limiti di un senso: diventano «solo destinazione» in quel senso, che legge
+    assert colloca.di_prima({"maxweight:forward": "7.5"}) == {"maxweightrating:hgv:forward": "7.5", "maxweightrating:hgv:forward:conditional": d} == colloca.di_prima({"maxweightrating:hgv:forward": "7.5"})
+    assert colloca.di_prima({"maxweight": "7.5", "maxheight:forward": "3.4"}) == {"maxweight": "7.5", "maxheight:forward": "3.4"}
+
+
+def prova_senso_carreggiate():
+    """La linea della fonte passa in mezzo, o più vicina alla carreggiata sbagliata: il divieto va su quella che va nel suo senso (B50 a Hartberg)."""
+    n = lambda base, lon, giu=False: [(base + i, (lon, 47.0 + i * 100 * M)) for i in (range(10, -1, -1) if giu else range(11))]
+    k = 1 / (111195 * math.cos(math.radians(47)))      # un metro in longitudine
+    su, giu = via(1, n(0, 9.0), ref="S8", oneway="yes"), via(2, n(100, 9.0 - 15 * k, True), ref="S8", oneway="yes"); rete = colloca.Rete([su, giu])
+    r = {"id": "x", "tipo": "massa", "t": 7.5, "eccetto": None, "strada": "S8"}; linea = lambda m: [[(9.0 + m * k, 47.0), (9.0 + m * k, 47.0 + 1000 * M)]]
+    chi = lambda **q: {v.id for v, i, _ in rete.copri({**r, **q})[0]}
+    assert chi(verso=1, linee=linea(-12)) == {1} and chi(verso=-1, linee=linea(-3)) == {2} and chi(verso=0, linee=linea(-3)) == {1, 2}
+    assert chi(verso=0, linee=linea(-3), solo_sotto=True) == {1}                                                    # Lituania: solo quella sotto
+    # dai km: il righello segue una carreggiata, l'altra è a 38 m; e nel nord un grado di longitudine è più corto
+    for lat in (47.0, 69.0):
+        q = 1 / (111195 * math.cos(math.radians(lat))); a = via(1, [(i, (9.0, lat + i * 100 * M)) for i in range(11)], ref="E6", oneway="yes"); b = via(2, [(100 + i, (9.0 - 35 * q, lat + i * 100 * M)) for i in range(10, -1, -1)], ref="E6", oneway="yes")
+        c = colloca.Rete([a, b]).copri({**r, "strada": "E6", "verso": -1, "_km": True, "linee": [[(9.0, lat), (9.0, lat + 1000 * M)]]})[0]; assert {v.id for v, *_ in c} == {2}, (lat, c)
+    # una strada a due sensi: il senso della linea rispetto alla via
+    due = via(3, n(200, 9.1, True), ref="B1"); (c, *_), *_ = colloca.Rete([due]).copri({**r, "strada": "B1", "verso": 1, "linee": [[(9.1, 47.0), (9.1, 47.0 + 1000 * M)]]}); assert c[2] == -1
+    # i sensi unici come li legge il motore
+    s = lambda **t: via(9, n(300, 9.2), **t).senso
+    assert s(oneway="-1", junction="roundabout") == -1 and s(junction="circular") == 1 and s(junction="circular", oneway="no") == 0 and s(highway="motorway") == 1 and s(junction="roundabout", oneway="no") == 1 and s(oneway="reversible") == 0
+
+
+def prova_righello_diviso():
+    """La A91: due carreggiate unite solo ai capi. Il righello misurava andata e ritorno, e i km cadevano sulla carreggiata sbagliata."""
+    k = 1 / (111195 * math.cos(math.radians(42))); su = [(i, (12.0, 42.0 + i * 100 * M)) for i in range(181)]; giu = [(1000 + i, (12.0 + 20 * k, 42.0 + i * 100 * M)) for i in range(181)]
+    vie = [via(1, su, ref="A91", oneway="yes"), via(2, giu[::-1], ref="A91", oneway="yes"), via(3, [su[-1], giu[-1]], ref="A91", oneway="yes"), via(4, [giu[0], su[0]], ref="A91", oneway="yes")]
+    g = colloca.Righello(vie); vicino(g.lunga, 18000, 120)
+    # un tornante non è una strada divisa: i suoi rami restano lunghi quanto sono
+    t = [(i, (12.0 + 18 * k * (i // 6), 42.0 + (i % 6 if i // 6 % 2 == 0 else 5 - i % 6) * 60 * M)) for i in range(24)]; vicino(colloca.Righello([via(1, t, ref="SS1", highway="secondary")]).lunga, 1254, 30)
 
 
 # ---------------------------------------------------------------- il giro completo

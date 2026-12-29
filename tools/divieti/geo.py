@@ -98,8 +98,9 @@ class Griglia:
                 self.c.setdefault((x, y), []).append((a, b, cosa))
 
     def vicini(self, p, raggio):
-        g = raggio / 70000; x, y = p; x0, x1, y0, y1 = x - g, x + g, y - g, y + g; m, M, n, N = x0, x1, y0, y1
-        (x0, y0), (x1, y1) = self._k(p[0] - g, p[1] - g), self._k(p[0] + g, p[1] + g)
+        # un grado di longitudine si accorcia salendo a nord: con la stessa misura, in Norvegia la carreggiata accanto a 38 m non si trovava
+        x, y = p; h = raggio / 110000; g = h / max(.1, math.cos(math.radians(y))); x0, x1, y0, y1 = x - g, x + g, y - h, y + h; m, M, n, N = x0, x1, y0, y1
+        (x0, y0), (x1, y1) = self._k(x0, y0), self._k(x1, y1)
         visti = set()
         for x in range(x0, x1 + 1):
             for y in range(y0, y1 + 1):

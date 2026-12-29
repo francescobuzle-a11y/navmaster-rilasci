@@ -69,5 +69,5 @@ def numero(s):
 
 def riga(fonte, i, **k):
     d = {"id": f"{fonte}:{i}", "fonte": fonte, "verso": 0, "tipo": "massa", "eccetto": None}
-    d.update({a: b for a, b in k.items() if b not in (None, "", [], False) or a == "verso"})
+    d.update({a: b for a, b in k.items() if b not in (None, "", [], False) or a == "verso" or a == "rotta" and b is not None})      # la rotta 0 è il nord, non un campo vuoto
     return d

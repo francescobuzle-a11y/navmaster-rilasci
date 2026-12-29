@@ -10,7 +10,7 @@ eccezione scritta è quasi sempre «eccetto residenti e consegne». I tratti cor
 """
 import csv, html, io, json, math, re, struct
 import geo
-from cartelli import rotta
+from cartelli import rotta, scarto
 from concurrent.futures import ThreadPoolExecutor
 from base import CAMION_T, Illeggibile, Vuota, piatto, riga
 
@@ -62,13 +62,15 @@ def olanda(leggi):
         for x in d:
             p = x["properties"]; w = p.get("roadSectionId"); t = piatto(" ".join(s.get("text") or "" for s in p["supplementarySigns"])); c = p.get("conditions") or {}
             if not w: continue
-            z = detti.setdefault((codice[:3], int(w)), {"ecc": False, "ore": set(), "n": 0, "t": set()}); z["n"] += 1; z["t"].add(t[:80])
-            z["ecc"] |= bool(re.search(r"bestemm|laden|lossen|aanwonend|ontheffing", t)) or any(set(e.get("category") or ()) & {"loading", "localTraffic"} for e in c.get("exemptions") or [])
-            o = (c.get("restrictions") or {}).get("timeValidity")
-            z["ore"].add(o or "")
-    def detto(codice, w):
-        z = detti.get((codice, w)); return ("destinazione" if z["ecc"] else None, next(iter(z["ore"])) if len(z["ore"]) == 1 else None) if z else (None, None)
-    def parole(codice, w): return " ".join(sorted(detti.get((codice, w), {}).get("t", ())))[:160]
+            # FORTH: il cartello parla a chi va nel verso della linea del tratto, BACK all'altro senso
+            for senso in {0, {"FORTH": 1, "BACK": -1}.get(p.get("drivingDirection"), 0)}:
+                z = detti.setdefault((codice[:3], int(w), senso), {"ecc": False, "ore": set(), "n": 0, "t": set()}); z["n"] += 1; z["t"].add(t[:80])
+                z["ecc"] |= bool(re.search(r"bestemm|laden|lossen|aanwonend|ontheffing", t)) or any(set(e.get("category") or ()) & {"loading", "localTraffic"} for e in c.get("exemptions") or [])
+                o = (c.get("restrictions") or {}).get("timeValidity")
+                z["ore"].add(o or "")
+    def detto(codice, w, senso=0):
+        z = detti.get((codice, w, senso)); return ("destinazione" if z["ecc"] else None, next(iter(z["ore"])) if len(z["ore"]) == 1 else None) if z else (None, None)
+    def parole(codice, w, senso=0): return " ".join(sorted(detti.get((codice, w, senso), {}).get("t", ())))[:160]
     for c in ("C7", "C7B", "C17", "C21"): cartelli(c)
     out, scarti = {}, {}
     for strato, codice, tipo in (("lastbeperkingen", "C21", "massa"), ("aslastbeperkingen", "C20", "asse"), ("hoogtebeperkingen", "C19", "altezza"), ("lengtebeperkingen", "C17", "lunghezza")):
@@ -83,10 +85,10 @@ def olanda(leggi):
     d = json.loads(leggi("nl-verkeerstypen.json", WKD + "verkeerstypen", "cql_filter=(auto_h='J' AND vrchtt_h='N') OR (auto_t='J' AND vrchtt_t='N')")); rr = []
     for x in d["features"]:
         p = x["properties"]; l = piatta(x["geometry"]); h, t = (p[f"auto_{k}"] == "J" and p[f"vrchtt_{k}"] == "N" for k in "ht")
-        libero = {k: p[f"auto_{k}"] == "J" and p[f"vrchtt_{k}"] == "J" for k in "ht"}
         if not l: continue
-        e, o = detto("C7", p["wvk_id"]); e7, o7 = detto("C7B", p["wvk_id"])
-        rr.append(riga("nl-verkeerstypen", str(p["wvk_id"]), linee=l, verso=1 if h and libero["t"] else -1 if t and libero["h"] else 0, eccetto=e or e7 or "non detto", orari=o or o7, testo=parole("C7" if e or not e7 else "C7B", p["wvk_id"]), tipo="camion", t=3.5))
+        # vietato in un verso solo: l'altro è libero, o non c'è (una carreggiata della N314 a Zutphen, con la gemella aperta ai camion: 4625 tratti così)
+        verso = h - t; e, o = detto("C7", p["wvk_id"], verso); e7, o7 = detto("C7B", p["wvk_id"], verso)
+        rr.append(riga("nl-verkeerstypen", str(p["wvk_id"]), linee=l, verso=verso, eccetto=e or e7 or "non detto", orari=o or o7, testo=parole("C7" if e or not e7 else "C7B", p["wvk_id"], verso), tipo="camion", t=3.5))
     out["nl-verkeerstypen"] = (rr, []); return out
 
 
@@ -162,7 +164,7 @@ def francia(leggi):
             for f in e.map(lambda i: json.loads(leggi(f"fr-bdtopo-{i}.json", IGN + str(i * 5000), filtro))["features"], range(math.ceil(n / 5000))):
                 for x in f:
                     p = x["properties"]; l = piatta(x["geometry"]); lim = limite("massa", p["restriction_de_poids_total"])
-                    if l and lim: rr.append(riga("bdtopo", p["cleabs"], linee=l, eccetto="non detto", **lim))
+                    if l and lim: rr.append(riga("bdtopo", p["cleabs"], linee=l, verso={"Sens direct": 1, "Sens inverse": -1}.get(p.get("sens_de_circulation"), 0), eccetto="non detto", **lim))      # ogni carreggiata è un tratto a sé
         out["bdtopo"] = (rr, [])
     except (Illeggibile, ValueError, KeyError, TypeError) as e: out["bdtopo"] = Illeggibile(str(e)[:160])
     return out
@@ -182,8 +184,11 @@ def dialog(t):
                 else: no += m[2]
             if not re.search(r"heavyGoodsVehicle|grossVehicleWeight|vehicleHeight|vehicleLength|vehicleWidth", si): continue
             if "loadType" in si: continue                                                   # solo merci pericolose
-            linee = [l for g in re.findall(r"<dx:geoJsonGeometry>(.*?)</dx:geoJsonGeometry>", r, re.S) for l in piatta(json.loads(html.unescape(g)))]
-            if not linee: scarti.append(f"{o[1]}: senza linea"); continue
+            # ogni linea dice da sé per chi vale: «both», «aligned» (nel verso in cui è disegnata) o «opposite»
+            tutte = []
+            for g, s in re.findall(r"<dx:geoJsonGeometry>(.*?)</dx:geoJsonGeometry>\s*(?:<dx:directionRelativeOnLinearSection>\s*(\w+))?", r, re.S):
+                for l in piatta(json.loads(html.unescape(g))): tutte.append((int(s in ("aligned", "opposite")), l[::-1] if s == "opposite" else l))
+            if not tutte: scarti.append(f"{o[1]}: senza linea"); continue
             ecc = "destinazione" if re.search(r"cityLogistics", no) or re.search(r"desserte|livraison|riverain|local", piatto(html.unescape(no) + " " + titolo)) else None
             ore, dal, fino = "", (uno("overallStartTime", r) or "")[:10], (uno("overallEndTime", r) or "")[:10]
             per = re.findall(r"<com:validPeriod>.*?</com:validPeriod>", r, re.S)
@@ -197,13 +202,16 @@ def dialog(t):
                     if re.search(r"grossVehicleWeight|vehicleHeight|vehicleLength|vehicleWidth", si): continue
                     lim = limite("camion", 3.5)
                 else: lim = limite(tipo, cifra(uno(k, si)))
-                if lim: out.append(riga("dialog", f"{o[1]}-{n}-{tipo}", linee=linee, eccetto=eccezione(lim, linee, ecc), orari=ore, dal=dal, fino=fino, solo_camion=tipo == "massa" and "heavyGoodsVehicle" in si, testo=titolo[:120], **lim))
+                for v in (0, 1) if lim else ():
+                    linee = [l for w, l in tutte if w == v]
+                    if linee: out.append(riga("dialog", f"{o[1]}-{n}-{tipo}{'+' * v}", linee=linee, verso=v, eccetto=eccezione(lim, linee, ecc), orari=ore, dal=dal, fino=fino, solo_camion=tipo == "massa" and "heavyGoodsVehicle" in si, testo=titolo[:120], **lim))
     return out, scarti
 
 
 # ---------------------------------------------------------------- Norvegia
 
 NVDB = "https://nvdbapiles.atlas.vegvesen.no/vegobjekter/api/v4/vegobjekter/"
+VEGNETT = "https://nvdbapiles.atlas.vegvesen.no/vegnett/api/v4/veglenkesekvenser/segmentert?srid=4326&antall=1000&vegsystemreferanse="
 
 
 def wkt(s, gira=True):
@@ -234,8 +242,8 @@ def nvdb(leggi, tipo, filtro, nome=None, sopra=None):
         for o in d["objekter"]:
             strada, minore = nvdb_strada((o.get("lokasjon") or {}).get("vegsystemreferanser", []))
             pali = [v for f in (o.get("relasjoner") or {}).get("foreldre", []) for v in f.get("vegobjekter", [])]
-            pedoni = {(x.get("strekning") or {}).get("trafikantgruppe") for x in (o.get("lokasjon") or {}).get("vegsystemreferanser", [])} == {"G"}
-            yield o["id"], {**{e["id"]: e.get("verdi") for e in o.get("egenskaper", [])}, "dove": {"strada": strada, "minore": minore}, "pali": pali, "pedoni": pedoni}, wkt((o.get("geometri") or {}).get("wkt"))
+            rif = (o.get("lokasjon") or {}).get("vegsystemreferanser", []); pedoni = {(x.get("strekning") or {}).get("trafikantgruppe") for x in rif} == {"G"}
+            yield o["id"], {**{e["id"]: e.get("verdi") for e in o.get("egenskaper", [])}, "dove": {"strada": strada, "minore": minore}, "pali": pali, "pedoni": pedoni, "rif": rif}, wkt((o.get("geometri") or {}).get("wkt"))
         url = (d["metadata"].get("neste") or {}).get("href") if d["metadata"].get("returnert") else None
 
 
@@ -264,6 +272,43 @@ def sotto_cartello(tipo, v, sotto):
     return v, ecc
 
 
+def nvdb_posto(rif):
+    """(tratto, metro) del primo riferimento su una strada: «FV4250 S1D1 m113» → ("FV4250S1D1", 113)."""
+    for x in rif:
+        m = re.match(r"([A-Z]+\d+) (S\d+D\d+) m(\d+)(?:-(\d+))?$", x.get("kortform") or "")
+        if m: return m[1] + m[2], (int(m[3]) + int(m[4] or m[3])) // 2
+
+
+class Metri:
+    """Da che parte crescono i metri di una strada norvegese: cartelli e ordinanze dicono il senso così («i metreringsretning», «mot», corsie dispari e pari)."""
+    LOTTO = 60
+
+    def __init__(self, leggi, posti):
+        self.t = {}; posti = sorted(set(filter(None, posti)))
+        for n in range(0, len(posti), self.LOTTO):
+            url = VEGNETT + ",".join(f"{r}m{max(0, m - 15)}-{m + 15}" for r, m in posti[n:n + self.LOTTO]); visti = set()
+            while url and url not in visti:
+                try: d = json.loads(leggi(f"no-metri-{n // self.LOTTO}{'-%d' % len(visti) if visti else ''}.json", url))
+                except (Illeggibile, ValueError): break                                       # senza, quei divieti restano dei due sensi, come prima
+                visti.add(url)
+                for o in d.get("objekter", []):
+                    v = o.get("vegsystemreferanse") or {}; s = v.get("strekning") or {}; l = wkt((o.get("geometri") or {}).get("wkt")); m = re.match(r"([A-Z]+\d+) (S\d+D\d+) m", v.get("kortform") or "")
+                    if m and s.get("trafikantgruppe") == "K" and not s.get("arm") and l and len(l[0]) > 1: self.t.setdefault(m[1] + m[2], []).append((s.get("fra_meter") or 0, s.get("til_meter") or 0, l[0] if s.get("retning") != "MOT" else l[0][::-1]))
+                url = (d.get("metadata", {}).get("neste") or {}).get("href") if d.get("metadata", {}).get("returnert") else None
+
+    def rotta(self, posto, p):
+        """La direzione, in gradi, in cui crescono i metri dove la strada passa più vicino a p; None se non si sa."""
+        if not posto: return None
+        m = min(((geo.piede(p, a, b)[0], a, b) for da, al, l in self.t.get(posto[0], ()) if da - 20 <= posto[1] <= al + 20 for a, b in zip(l, l[1:]) if a != b), key=lambda x: x[0], default=None)
+        return rotta(m[1], m[2]) if m and m[0] < 60 else None
+
+
+def nvdb_lato(rif):
+    """1 se l'oggetto sta sulle sole corsie nel verso dei metri (dispari), -1 sulle sole altre, 0 su tutte."""
+    c = {int(n[0]) % 2 for x in rif for f in (x.get("metrertLokasjon") or {}).get("kjørefelt") or [] for n in [re.match(r"\d+", f)] if n}
+    return 0 if len(c) != 1 else 1 if c == {1} else -1
+
+
 def norvegia(leggi):
     out = {}
     rr = []; classe = {"Bk8 - 32 tonn": (32, 8), "Bk6 - 28 tonn": (28, 6)}
@@ -274,12 +319,15 @@ def norvegia(leggi):
         l = [x for x in l if len(x) > 1]
         for lim in (limite("massa", t), limite("asse", asse), limite("lunghezza", m)):
             if l and lim: rr.append(riga("no-classe", f"{i}-{lim['tipo']}", linee=l, **e["dove"], eccetto=None if lim["tipo"] == "lunghezza" else "non detto", testo=e.get(10919), **lim))      # spezzate a ogni incrocio: corto non vuol dire ponte
-    out["no-classe"] = (rr, []); rr = []
+    out["no-classe"] = (rr, []); rr = []; mezzi, parla = [], []
     for i, e, l in nvdb(leggi, 856, "egenskap(9794)=19660 OR egenskap(9794)=19661"):
         l = [x for x in l if len(x) > 1]; h = [e.get(k) for k in (12930, 12931)]
+        if l and (w := nvdb_lato(e["rif"])): mezzi.append((len(rr), l, e["rif"], w))
         if l: rr.append(riga("no-ordinanze", str(i), linee=l, **e["dove"], tipo="camion", t=3.5, eccetto="destinazione" if "unntak" in e[9794] else "non detto", orari=f"{h[0][:5]}-{h[1][:5]}" if all(h) else None, testo=e.get(10782)))
     out["no-ordinanze"] = (rr, []); rr = []
     for i, e, l in nvdb(leggi, 913, "egenskap(12563)=21643"):
+        # «En retning» contro i metri: 7 cartelli vicini su 9 lo confermano. Nel verso dei metri (7 oggetti) i cartelli non tornano: resta dei due sensi
+        if l and e.get(12634) == "En retning" and any((x.get("metrertLokasjon") or {}).get("retning") == "MOT" for x in e["rif"]): parla.append((rr, len(rr), e["rif"], 180))
         if l: rr.append(riga("no-transito", str(i), punto=l[0][0], **e["dove"], tipo="camion", t=3.5, eccetto="destinazione", testo=e.get(11217)))
     out["no-transito"] = (rr, []); rr, ss = [], []
     sotto, centro = {}, []
@@ -294,8 +342,19 @@ def norvegia(leggi):
             if m: centro.append((l[0][0], v, m[0]))
         if not q: ss.append(f"{i} {c} {e.get(1910)!r} con «{'; '.join(t or n for n, t in ss_)[:80]}»: non vale lì"); continue
         lim = limite(tipo, q[0])
+        # a chi parla il cartello: a chi va nel verso dei metri («i metreringsretning») o contro («mot»)
+        guarda = str(e.get(1894) or "")
+        if lim and guarda.startswith(("Trafikk i ", "Trafikk mot ")): parla.append((rr, len(rr), e["rif"], 180 if "mot " in guarda else 0))
         if lim: rr.append(riga("no-cartelli", str(i), punto=l[0][0], **e["dove"], eccetto=q[1], solo_camion=c == "318.2", testo=str(e.get(1910) or "")[:60], **lim))
-    out["no-cartelli"] = (rr, ss); rr, ss = [], []
+    out["no-cartelli"] = (rr, ss); metri = Metri(leggi, [nvdb_posto(x[2]) for x in mezzi + parla])
+    for dove, n, rif, g in parla:
+        r = metri.rotta(nvdb_posto(rif), dove[n]["punto"])
+        if r is not None: dove[n]["rotta"] = round(r + g) % 360
+    for n, l, rif, w in mezzi:
+        # il verso della linea disegnata: dove le due vanno insieme, i metri crescono come la linea
+        a, b = max(zip(l[0], l[0][1:]), key=lambda x: geo.metri(*x)); r = metri.rotta(nvdb_posto(rif), ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) if len(l) == 1 else None
+        if r is not None and abs(scarto(r, rotta(a, b)) - 90) > 30: out["no-ordinanze"][0][n]["verso"] = w if scarto(r, rotta(a, b)) < 90 else -w
+    rr, ss = [], []
     # gli ostacoli veri, al loro posto: i cartelli d'altezza con la distanza sotto ne sono solo il preavviso
     for i, e, l in nvdb(leggi, 591, "egenskap(5277)<=4.2"):
         l = [x for x in l if len(x) > 1]; v = e.get(5277); nota = piatto(str(e.get(5285) or ""))
@@ -452,10 +511,11 @@ def lt_cartelli(leggi):
         if SOPRA in lato or "kintamos" in s: continue                       # pannelli luminosi e cartelli su una corsia: non sono un divieto fisso
         if a["kryptis"] in (1, 2) and a["vietakm"] is not None:
             v = sorted(pietre.get(a["kelionr"], ()), key=lambda y: abs(y[0] - a["vietakm"])); prima = next((y for y in v if y[0] < a["vietakm"]), None); dopo = next((y for y in v if y[0] >= a["vietakm"]), None)
-            q = [y[1] if y and abs(y[0] - a["vietakm"]) < 3 else None for y in (prima, dopo)]
-            if all(q): r = round(rotta(q[0], q[1]) + (180 if a["kryptis"] == 2 else 0)) % 360
+            # all'inizio e in fondo alla strada, cioè nei paesi, una delle due pietre manca: valgono le due più vicine dalla stessa parte
+            q = [y for y in ((prima, dopo) if prima and dopo else sorted(v[:2])) if abs(y[0] - a["vietakm"]) < 3]
+            if len(q) == 2 and q[0][0] < q[1][0]: r = round(rotta(q[0][1], q[1][1]) + (180 if a["kryptis"] == 2 else 0)) % 360
         m = re.search(r"(\d+)\s*t\b", s)
-        rr.append(riga("lt-cartelli", str(a["objectid"]), punto=p, rotta=r, strada=a["kelionr"] if r is not None else None, minore="Nuova" in lato, cerca=5000, tipo="camion", t=float(m[1]) if m else 3.5,
+        rr.append(riga("lt-cartelli", str(a["objectid"]), punto=p, rotta=r, strada=a["kelionr"] if r is not None or a["kryptis"] in (1, 2) else None, minore="Nuova" in lato, cerca=5000, tipo="camion", t=float(m[1]) if m else 3.5,
                        eccetto="destinazione" if re.search(r"aptarna|isskyrus|gyvento", s) else None, testo=" ".join(filter(None, (a["kelionr"], a.get("info"))))))
     return rr, []
 
@@ -471,7 +531,9 @@ def lituania(leggi):
             if t and r.get("value") and r.get("transportType") in (None, "All"): tagli[t] = min(tagli.get(t, 99), r["value"])
         for t, v in tagli.items():
             lim = limite(t, v)
-            if lim: rr.append(riga("lt-limiti", f"{x['_id']}-{t}", linee=[linea], strada=(l.get("street") or "").split(" ")[0], verso=1 if l.get("direction") == "ONE_DIRECTION" else 0, eccetto=eccezione(lim, [linea]),
+            if lim: rr.append(riga("lt-limiti", f"{x['_id']}-{t}", linee=[linea], strada=(l.get("street") or "").split(" ")[0], eccetto=eccezione(lim, [linea]),
+                                   # «ONE_DIRECTION» non dice quale: la linea segue sempre i km che crescono, e il senso è quello della carreggiata su cui sta (A1 km 230-235)
+                                   solo_sotto=l.get("direction") == "ONE_DIRECTION",
                                    dal=(x.get("startTime") or "")[:10], fino=(x.get("endTime") or "")[:10], testo=(l.get("street") or "")[:90], **lim))
     out["lt-limiti"] = (rr, [])
     try: out["lt-cartelli"] = lt_cartelli(leggi)
@@ -563,9 +625,10 @@ def boe_navarra(t):
         if not re.fullmatch(r"NA?\d+[A-Z]?", s): continue
         k = [float(x.replace(",", ".")) for y in c[1:] for x in re.findall(KMS, y)][:2]
         if len(k) < 2: scarti.append(" | ".join(c)[:120]); continue
-        out.append(riga("navarra", f"{s} {k[0]}-{k[1]}", strada=s, km=sorted(k), verso=1 if k[1] > k[0] else -1, solo_camion=True, eccetto="destinazione", t=7.5, testo=" | ".join(c)[:120]))
-    m = re.search(rf"4 o más ejes.{{0,220}}?carretera N-121-C, entre los P\.K\. {KMS} y {KMS}", t, re.S)
-    if m: out.append(riga("navarra", "N121C", strada="N121C", km=[float(m[1].replace(",", ".")), float(m[2].replace(",", "."))], t=26, solo_camion=True, eccetto="destinazione"))
+        senso = piatto(" ".join(c)); verso = -1 if "descendente" in senso else 1 if "ascendente" in senso else 0 if "ambos" in senso else 1 if k[1] > k[0] else -1      # la colonna «Sentido»: i km stanno sempre in ordine
+        out.append(riga("navarra", f"{s} {k[0]}-{k[1]}", strada=s, km=sorted(k), verso=verso, solo_camion=True, eccetto="destinazione", t=7.5, testo=" | ".join(c)[:120]))
+    m = re.search(rf"4 o más ejes.{{0,220}}?carretera N-121-C, entre los P\.K\. {KMS} y {KMS}(,? sentido Tarazona)?", t, re.S)
+    if m: out.append(riga("navarra", "N121C", strada="N121C", km=[float(m[1].replace(",", ".")), float(m[2].replace(",", "."))], verso=int(bool(m[3])), t=26, solo_camion=True, eccetto="destinazione"))      # le pietre crescono da Tudela a Tarazona
     return out, scarti
 
 
