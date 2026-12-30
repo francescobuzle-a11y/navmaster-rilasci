@@ -47,6 +47,27 @@ DIVIETI = [
     # la B96 entra nella B99, che è al km 84,2: poi le due fanno la stessa strada. Con la circonvallazione fra il km 74,8 e il 75,0 ci sono 1,6 km (`salti`)
     {"id": "B96 notte", "strada": "B96", "t": None, "km": [74.8, 84.2], "asse": 229097, "salti": True, "orari": "22:00-06:00", "eccetto": None, "chi": ["residenti"], "ordinanza": "BH Tamsweg 30.06.1989, 6-367/389/1989",
      "testo": "B96: Lastkraftfahrzeuge mit Anhänger und Sattelkraftfahrzeuge, ausgenommen ortsansässige Betriebe"},
+    # `togli`: il limite che OpenStreetMap porta fuori dal tratto dell'ordinanza, da togliere lì. Sulla L237 il 7,5 t della mappa va dal km 4,0 al 10,1 e chiude
+    # le cave di Fürstenbrunn e il marmificio; prima del km 5,2 vale la zona da 25 t, dopo il cartello di Großgmain niente
+    {"id": "L237 Glanegg tolto", "strada": "L237", "t": None, "km": [4.02, 5.22], "asse": 228955, "togli": {"maxweight": "7.5"}, "attesi": 1151, "ordinanza": "BH Salzburg-Umgebung 16.01.2015, 30306-367/-10665/13-2015", "testo": "L237: 7,5 t nur zwischen km 5,220 und km 8,375"},
+    {"id": "L237 Großgmain tolto", "strada": "L237", "t": None, "km": [8.375, 10.091], "asse": 228955, "togli": {"maxweight": "7.5"}, "attesi": 1703, "ordinanza": "BH Salzburg-Umgebung 16.01.2015, 30306-367/-10665/13-2015", "testo": "L237: 7,5 t nur zwischen km 5,220 und km 8,375"},
+    # il cartello della zona da 25 t sta «nach der Zufahrt Kellerstraße», la mappa la comincia 80 m prima e chiudeva quell'imbocco
+    {"id": "L237 Kellerstraße tolto", "strada": "L237", "t": None, "km": [0.24, 0.33], "asse": 228955, "togli": {"maxweight": "25"}, "attesi": 64, "ordinanza": "BH Salzburg-Umgebung 02.05.2016, 30306-367/10665/25-2016", "testo": "L237: Zonenbeschränkung 25 t erst nach der Zufahrt Kellerstraße"},
+    {"id": "L237 zona", "strada": "L237", "t": 25, "km": [0.33, 5.172], "asse": 228955, "massa": True, "eccetto": None, "ordinanza": "BH Salzburg-Umgebung 02.05.2016, 30306-367/10665/25-2016", "testo": "L237: Zonenbeschränkung, Fahrzeuge über 25 t Gesamtgewicht"},
+    # la stessa ordinanza vieta lì anche i «Kraftfahrzeuge mit Anhängern» di ogni peso, che il motore non distingue: gli autotreni li ferma il 7,5 t, un'auto con la roulotte no
+    {"id": "L237", "strada": "L237", "t": 7.5, "km": [5.22, 8.375], "asse": 228955, "massa": True, "eccetto": None, "chi": ["agricoli"], "ordinanza": "BH Salzburg-Umgebung 16.01.2015, 30306-367/-10665/13-2015", "testo": "L237: Fahrzeuge über 7,5 t Gesamtgewicht, ausgenommen land- und forstwirtschaftliche Fahrzeuge; ebenso Kraftfahrzeuge mit Anhängern"},
+    # la L217 comincia sulla B154 a Scharfling e il divieto dall'imbocco del tunnel. Ma al km 0,37, prima del ponte, c'è un portale alto 3,5 m (nodo OSM 9370815974)
+    # che il motore non legge: si toglie solo fino al bivio per Kienberg, lì davanti, e il resto resta chiuso. In fondo la mappa si ferma al km 4,06, 236 m prima del confine: forse il cartello è lì
+    {"id": "L217 tolto", "strada": "L217", "t": None, "km": [-0.03, 0.365], "asse": 244700, "togli": {"maxweight": "7.5"}, "attesi": 392, "ordinanza": "BH Salzburg-Umgebung 18.04.2005, 6/367-7930/4-2005", "testo": "L217: 7,5 t ab km 0,765"},
+    {"id": "L217", "strada": "L217", "t": 7.5, "km": [0.765, 4.05], "asse": 244700, "massa": True, "eccetto": None, "ordinanza": "BH Salzburg-Umgebung 18.04.2005, 6/367-7930/4-2005", "testo": "L217: Kraftfahrzeuge über 7,5 t Gesamtgewicht ab km 0,765"},
+    # la L241 non c'è apposta. L'ordinanza (BH Salzburg-Umgebung 30.08.2000) esenta dal 7,5 t dei km 0,0-4,8 solo chi va alle case «Hof», che stanno a Henndorf dal km 2,6. Il GIP
+    # dà la deroga dal km 1,9, e i primi due li chiude la mappa: allungarla lì faceva entrare anche chi consegna a Thalgau, che non è esente, per 5 km in meno a chi va a Hof (30/12/2026)
+    # «Anrainerverkehr» è anche chi porta la merce a chi sta lì, non solo i residenti (così il Land Tirolo e l'ÖAMTC, 30/12/2026)
+    # senza un peso: il cartello dei camion (7a). Il GIP la vieta quasi tutta, qui c'è solo il tratto dell'ordinanza
+    {"id": "L269", "strada": "L269", "t": None, "km": [1.164, 1.658], "asse": 239720, "chi": ["residenti", "locale"], "ordinanza": "BH St. Johann im Pongau 31.01.2011, 30406-367/7144/11-2010", "testo": "L269: Lastkraftfahrzeuge, ausgenommen Anrainerverkehr Mitterberghütten"},
+    # il secondo cartello della stessa ordinanza: dalla B164, solo entrando. La strada non ha un numero e il GIP non la dà: i punti sono quelli della via OSM 30513519, 88 m senza traverse
+    {"id": "L269 Zimmerbergsiedlung", "strada": "", "t": None, "km": None, "verso": 1, "chi": ["residenti", "locale"], "ordinanza": "BH St. Johann im Pongau 31.01.2011, 30406-367/7144/11-2010", "testo": "Zimmerbergsiedlung von der B164: Lastkraftfahrzeuge, ausgenommen Anrainerverkehr Mitterberghütten",
+     "linee": [[[13.214249, 47.402412], [13.2143, 47.402374], [13.214322, 47.40233], [13.214334, 47.402279], [13.214313, 47.4022], [13.214291, 47.402144], [13.214249, 47.402083], [13.214209, 47.402027], [13.214147, 47.401957], [13.214015, 47.401843], [13.213989, 47.401811], [13.213983, 47.401767], [13.213987, 47.40174], [13.214014, 47.401721], [13.214035, 47.401715]]]},
 ]
 
 
@@ -60,9 +81,10 @@ def cippi(gpkg, asse):
 
 def main():
     pbf, gpkg = sys.argv[1:]; righe = []
-    pietre = {d["id"]: ([(0.0, *d["km0"])] if "km0" in d else []) + cippi(gpkg, d["asse"]) for d in DIVIETI}
-    vie = colloca.leggi(pbf, None, [{"strada": d["strada"]} for d in DIVIETI], [])[0]
+    pietre = {d["id"]: ([(0.0, *d["km0"])] if "km0" in d else []) + cippi(gpkg, d["asse"]) for d in DIVIETI if "linee" not in d}
+    vie = colloca.leggi(pbf, None, [{"strada": d["strada"]} for d in DIVIETI if d["strada"]], [])[0]
     for d in DIVIETI:
+        if "linee" in d: righe.append(d); continue
         # solo i cippi attorno al tratto: la B1 e la B96 cambiano numero nelle città, e con tutta la strada il divieto cadeva a 27 km dal suo posto
         c = [x for x in pietre[d["id"]] if d["km"][0] - 2.5 <= x[0] <= d["km"][1] + 2.5]; g = geo.Griglia()
         for p, q in zip(c, c[1:]): g.metti(p[1:], q[1:], None)

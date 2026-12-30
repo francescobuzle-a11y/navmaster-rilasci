@@ -215,6 +215,13 @@ def austria_alta(leggi):
 GIP_DUBBI = ("AT5_ZE_22_01_1", "AT5_ZE_22_01_2", "AT5_ZE_22_01_3", "AT3_KU_14_01_16", "AT3_KR_ME_19_01_2", "AT5_SL_26_01", "AT7_IL_26_02_3", "AT1_BL_12_01_2")
 
 
+# «7,5 t ab der Bezirksgrenze Pongau/Lungau» (BH Tamsweg 20/07/2020), ma il GIP comincia 1,9 km prima, a Obertauern: chi consegna lì nel Pongau risultava
+# vietato di sicuro (30/12/2026). Il pezzo che cade nel distretto accanto si toglie
+GIP_FUORI = {"AT5_TA_10_01_1": "AT-504", "AT5_TA_10_01_2": "AT-504"}
+# il GIP vieta quasi tutta la L269, l'ordinanza 494 m: quelli stanno in sbg.py
+GIP_NO = ("AT5_JO_36_01_1", "AT5_JO_36_01_2", "AT5_JO_36_01_3")
+
+
 def austria_gip(alta):
     """L'archivio nazionale GIP, che gip.py ha già ridotto in at-gip.json.gz. `alta`: le strade che l'elenco dell'Alta Austria dà già, e meglio. Non le ha
     tutte: B147, B156 e L505 del distretto di Braunau (ordinanze del 27/04/2020, 7,5 t nei due sensi) ci mancavano il 28/12/2026."""
@@ -223,7 +230,9 @@ def austria_gip(alta):
     out, scarti, zz = [], [], at_zone()
     for r in json.load(gzip.open(q))["divieti"]:
         n = piatto(r["nome"])
-        if r["codice"].startswith("AT4") and r["strada"] in alta: continue
+        if r["codice"].startswith("AT4") and r["strada"] in alta or r["codice"] in GIP_NO: continue
+        if r["codice"] in GIP_FUORI: r["linee"] = geo.senza(r["linee"], zz["zone"].get(GIP_FUORI[r["codice"]], {}).get("poligoni", []))
+        if not r["linee"]: continue
         if re.search(r"zeitlich|nachtfahr|sommer|winter|\buhr\b", n): scarti.append(r["nome"]); continue
         t = re.search(r"(?:uber|mehr als|>|gesamtgewicht von)\s*([\d,]+)\s?t", n); t = numero(t[1]) if t else {1: 3.5, 2: 7.5}.get(r["classe"])
         out.append(riga("gip", r["id"], strada=r["strada"], t=t, tipo="massa" if t else "camion", linee=r["linee"], verso=0 if any(re.search(rf"\b{x}\b", r["codice"]) for x in GIP_DUBBI) else r["verso"], eccetto="destinazione", solo_camion=bool(t), testo=f"{r['codice']} {r['nome']}"[:170], **con_zona(zz, r["nome"])))
@@ -236,7 +245,7 @@ def austria_sbg():
     q = os.path.join(os.path.dirname(os.path.abspath(__file__)), "at-sbg.json")
     if not os.path.exists(q): raise Illeggibile("manca at-sbg.json")
     zz = at_zone()
-    righe = [riga("sbg", r["id"], strada=r["strada"], km=r["km"], t=r["t"], linee=r["linee"], verso=r.get("verso", 0), tipo="massa" if r["t"] else "camion",
+    righe = [riga("sbg", r["id"], strada=r["strada"], km=r["km"], t=r["t"], linee=r["linee"], verso=r.get("verso", 0), tipo="smentito" if "togli" in r else "massa" if r["t"] else "camion", togli=r.get("togli"), attesi=r.get("attesi"),
                   eccetto=r.get("eccetto", "destinazione"), solo_camion=bool(r["t"]) and not r.get("massa"), solo_zona=r.get("solo_zona"), orari=r.get("orari"), chi=r.get("chi"),
                   testo=f"{r['ordinanza']}. {r['testo']}", **con_zona(zz, r["testo"])) for r in json.load(open(q, encoding="utf8"))["divieti"]]
     return [r for r in righe if r.get("zona") or not r.get("solo_zona")], [r["testo"] for r in righe if r.get("solo_zona") and not r.get("zona")]

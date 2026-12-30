@@ -522,16 +522,26 @@ def prova_sbg():
     assert {k[4:]: (x.get("t"), x["verso"], x["eccetto"], x.get("solo_camion", False), x.get("solo_zona", False), (x.get("zona") or {}).get("Z") if x.get("solo_zona") else bool(x.get("zona"))) for k, x in r.items()} == {
         "L102": (7.5, 0, D, True, False, True), "L242": (7.5, 0, D, True, False, True), "B159": (3.5, 0, D, True, False, True), "B320 ovest": (3.5, 0, D, True, True, AT), "B320 est": (3.5, 0, D, True, True, AT),
         "B158": (3.5, 0, D, True, True, AT), "L227": (3.5, -1, D, True, True, AT), "B99 Katschberg": (None, 0, D, False, False, False), "L225": (16, 0, D, True, False, False), "L247": (3.5, 0, D, True, False, False),
-        "L267": (26, 0, None, False, False, False), "B1 confine": (3.5, 0, None, True, False, False), "B96 notte": (None, 0, None, False, False, False)}
+        "L267": (26, 0, None, False, False, False), "B1 confine": (3.5, 0, None, True, False, False), "B96 notte": (None, 0, None, False, False, False),
+        "L237 Glanegg tolto": (None, 0, D, False, False, False), "L237 Großgmain tolto": (None, 0, D, False, False, False), "L217 tolto": (None, 0, D, False, False, False), "L237 Kellerstraße tolto": (None, 0, D, False, False, False), "L237 zona": (25, 0, None, False, False, False),
+        "L237": (7.5, 0, None, False, False, False), "L217": (7.5, 0, None, False, False, False), "L269": (None, 0, D, False, False, False), "L269 Zimmerbergsiedlung": (None, 1, D, False, False, False)}
+    assert {k[4:]: (x["togli"]["maxweight"], x["attesi"]) for k, x in r.items() if x["tipo"] == "smentito"} == {"L237 Glanegg tolto": ("7.5", 1151), "L237 Großgmain tolto": ("7.5", 1703), "L237 Kellerstraße tolto": ("25", 64), "L217 tolto": ("7.5", 392)}
+    assert not any("togli" in x for x in r.values() if x["tipo"] != "smentito")
+    # dove il 7,5 t della mappa non c'è ancora, un ponte che lo prendesse domani sarebbe vero: la riga comincia dove comincia l'errore
+    assert min(p[0] for l in r["sbg:L237 Glanegg tolto"]["linee"] for p in l) > 12.979 and max(p[0] for l in r["sbg:L237 Glanegg tolto"]["linee"] for p in l) < 12.992
     assert all(x["zona"]["Z"] == x["zona"]["Q"] for x in r.values() if x.get("zona"))
     assert r["sbg:B159"]["zona"]["Z"] == ["?", "AT-50204", "AT-50207", "AT-50211"] and r["sbg:B320 est"]["zona"]["Z"] == ["AT"] and all(c in zone_ or c == zone.RESTO for x in r.values() if x.get("zona") for c in x["zona"]["Z"])
     assert {"AT-5", "AT-404", "AT-412", "AT-417"} < set(r["sbg:L102"]["zona"]["Z"]) and sum(c.startswith("DE-") for c in r["sbg:L102"]["zona"]["Z"]) == 8 and r["sbg:L102"]["zona"] == r["sbg:L242"]["zona"]
-    for x in r.values(): assert abs(geo.lunga(x["linee"][0]) / 1000 - x["km"][1] + x["km"][0] - (1.4 if x["id"] == "sbg:B96 notte" else 0)) < .2, x["id"]
+    for x in (x for x in r.values() if "km" in x): assert abs(geo.lunga(x["linee"][0]) / 1000 - x["km"][1] + x["km"][0] - (1.4 if x["id"] == "sbg:B96 notte" else 0)) < .2, x["id"]
     # la L227 è vietata andando verso la B158, che è a sud: contro il verso della linea, che va coi km. Tutte le sue linee, anche il ramo a senso unico
     assert all(l[0][1] < l[-1][1] and l[0][1] < 47.7953 for l in r["sbg:L227"]["linee"]) and len(r["sbg:L227"]["linee"]) == 2
     # dove cominciano e dove finiscono: Hof e Strobl, il passo del Katschberg, il confine di Bad Reichenhall
     capi = lambda k: [tuple(round(c, 3) for c in r["sbg:" + k]["linee"][0][i]) for i in (0, -1)]
-    assert {k: capi(k) for k in ("B158", "B99 Katschberg", "L225", "L247", "L267", "B1 confine", "B96 notte")} == {"B158": [(13.203, 47.82), (13.547, 47.711)], "B99 Katschberg": [(13.64, 47.095), (13.616, 47.059)],
+    assert {k: capi(k) for k in ("B158", "B99 Katschberg", "L225", "L247", "L267", "B1 confine", "B96 notte", "L237 zona", "L237", "L237 Großgmain tolto", "L237 Glanegg tolto", "L237 Kellerstraße tolto", "L217", "L269", "L269 Zimmerbergsiedlung")} == {
+        "L237 Glanegg tolto": [(12.991, 47.742), (12.98, 47.737)], "L237 Kellerstraße tolto": [(13.031, 47.743), (13.03, 47.744)], "L269 Zimmerbergsiedlung": [(13.214, 47.402), (13.214, 47.402)],
+        "L237 zona": [(13.03, 47.744), (12.98, 47.737)], "L237": [(12.98, 47.737), (12.95, 47.736)], "L237 Großgmain tolto": [(12.95, 47.736), (12.936, 47.747)], "L217": [(13.406, 47.798), (13.448, 47.803)],
+        "L269": [(13.223, 47.396), (13.217, 47.394)],
+        "B158": [(13.203, 47.82), (13.547, 47.711)], "B99 Katschberg": [(13.64, 47.095), (13.616, 47.059)],
         "L225": [(13.816, 47.077), (13.692, 47.091)], "L247": [(12.812, 47.290), (12.798, 47.340)], "L267": [(13.723, 47.081), (13.772, 46.977)], "B1 confine": [(12.943, 47.771), (12.942, 47.771)], "B96 notte": [(13.797, 47.134), (13.679, 47.093)]}
     # che cosa ne esce sulla mappa: 26 t sono il peso vero, 16 il massimo ammesso dei camion, la L267 e la B1 non hanno deroghe, di notte non si chiude ma si dice, e l'app nomina chi passa
     def fuori(k):
@@ -539,11 +549,14 @@ def prova_sbg():
     assert fuori("L225") == {"maxweightrating:hgv": "16", "maxweightrating:hgv:conditional": "none @ destination", "nm:except": "16 consegne,locale"} and fuori("L267") == {"maxweight": "26"}
     assert fuori("L247") == {"maxweightrating:hgv": "3.5", "maxweightrating:hgv:conditional": "none @ destination", "nm:except": "3.5 consegne,residenti"} and fuori("B99 Katschberg") == {"hgv": "destination", "nm:except": "0 locale"}
     assert fuori("B1 confine") == {"maxweightrating:hgv": "3.5", "nm:except": "3.5 nd"} and fuori("B96 notte") == {"hgv:conditional": "no @ (22:00-06:00)", "nm:except": "0 residenti"}
+    assert fuori("L237") == {"maxweight": "7.5", "nm:except": "7.5 agricoli"} and fuori("L237 zona") == {"maxweight": "25"} and fuori("L269") == {"hgv": "destination", "nm:except": "0 residenti,locale"} == fuori("L269 Zimmerbergsiedlung")
     # a Golling la B159 si divide, un senso per la piazza e uno più a ovest: il divieto sta su tutti e due
     vicino = lambda k, p: min(geo.piede(p, a, b)[0] for l in r[k]["linee"] for a, b in zip(l, l[1:])) < 5
     assert vicino("sbg:B159", (13.16635, 47.5976)) and vicino("sbg:B159", (13.16751, 47.59638)) and not vicino("sbg:B159", (13.13382, 47.64468))
     # non prendono la rotonda di Hof, che è prima del cartello, né la strada fra il Lungau e lo svincolo dell'A10 (la rotonda B99/B96 e quello che c'è prima)
     assert not vicino("sbg:B158", (13.20183, 47.81956)) and not vicino("sbg:B99 Katschberg", (13.64457, 47.09712)) and not vicino("sbg:B99 Katschberg", (13.64068, 47.09522))
+    # la L217 si apre fino al bivio per Kienberg e non oltre: 4 m dopo c'è un portale alto 3,5 m che il motore non legge. Dall'altra parte arriva all'incrocio con la B154
+    assert vicino("sbg:L217 tolto", (13.39847, 47.79741)) and vicino("sbg:L217 tolto", (13.4019, 47.79946)) and not any(geo.metri(p, (13.402036, 47.799506)) < 3 for l in r["sbg:L217 tolto"]["linee"] for p in l)
     # «B320: solo chi parte e arriva fuori dall'Austria»: un cartello comune farebbe girare largo anche chi va da Liezen a Radstadt
     assert colloca.etichette({}, r["sbg:B320 est"], 0) == {} and colloca.etichette({}, r["sbg:B159"], 0) == {"maxweightrating:hgv": "3.5", "maxweightrating:hgv:conditional": "none @ destination"}
     v = via(1, [(0, (13, 47)), (1, (13.01, 47))], ref="B320"); colloca.segna_zona(v, 0, r["sbg:B320 est"], 0); assert colloca.etichetta_zone(v.tag, v.zone[0]) == "0 3.5 ZQ:AT"
@@ -551,7 +564,7 @@ def prova_sbg():
     vera = raccogli.at_zone; raccogli.at_zone = lambda: {"testi": {}, "inizi": {}, "zone": {}, "_fonti": []}
     try: buone, scarti = raccogli.austria_sbg()
     finally: raccogli.at_zone = vera
-    assert [x["strada"] for x in buone] == ["L102", "L242", "B159", "B99", "L225", "L247", "L267", "B1", "B96"] and len(scarti) == 4
+    assert [x.get("strada") for x in buone] == ["L102", "L242", "B159", "B99", "L225", "L247", "L267", "B1", "B96", *["L237"] * 5, "L217", "L217", "L269", None] and len(scarti) == 4
 
 
 def prova_due_limiti():
@@ -685,6 +698,13 @@ def prova_gip():
     import gzip; r = [x for x in json.load(gzip.open(os.path.join(os.path.dirname(os.path.abspath(raccogli.__file__)), "at-gip.json.gz")))["divieti"] if x["codice"].startswith("AT4_BR_B156")]
     assert r and all(x["verso"] == 0 for x in r)                      # B156 fra Lamprechtshausen e Braunau
     # B311 da Lofer a Lend: il GIP ha un senso solo, l'ordinanza vieta nei due. Ogni altra strada del Salisburghese li ha tutti e due, e così deve restare
+    # il 7,5 t del Lungau comincia al confine del distretto, non 1,9 km prima a Obertauern, e in fondo arriva sempre al Katschberg; la L269 sta in sbg.py
+    b99 = [l for x in raccogli.austria_gip(set())[0] if "AT5_TA_10_01" in x["testo"] for l in x["linee"]]; lat = [p[1] for l in b99 for p in l]
+    assert 47.2475 < max(lat) < 47.2485 and min(lat) < 47.0592 and not any("AT5_JO_36" in x["testo"] for x in raccogli.austria_gip(set())[0])
+    quadro = [[[[0, 0], [2, 0], [2, 2], [0, 2]], [[.5, .5], [1.5, .5], [1.5, 1.5], [.5, 1.5]]]]      # col buco in mezzo
+    assert [geo.dentro(p, quadro) for p in ([.2, 1], [1, 1], [3, 1], [1.9, 1.9])] == [True, False, False, True]
+    assert geo.senza([[[-1, 1], [3, 1]], [[-1, 5], [3, 5]]], quadro) == [[[-1, 1], [3, 1]], [[-1, 5], [3, 5]]]      # i due capi fuori: si guarda solo ai punti
+    assert [[[round(a, 3), b] for a, b in l] for l in geo.senza([[[-1, 1], [.2, 1], [.3, 1], [1, 1], [1.7, 1], [3, 1]]], quadro)] == [[[-1, 1], [0, 1]], [[.5, 1], [1, 1], [1.5, 1]], [[2, 1], [3, 1]]]
     righe = raccogli.austria_gip(set())[0]; assert all(x["verso"] == 0 for x in righe if "AT5_ZE_22_01" in x["testo"]) and any("AT5_ZE_22_01" in x["testo"] for x in righe)
     km = {}
     for x in righe:
@@ -906,6 +926,88 @@ def prova_giro():
     for i in (5, 6): assert [t.get("maxweight") for _, t in ww[i]] == [None, "7.5", None], (i, ww[i])     # tutte e due le carreggiate
     esiti = {l.split("\t")[1]: l.split("\t")[0] for l in open(rap, encoding="utf8").read().splitlines()[1:]}
     assert esiti["x:altrove"] == "non collocato" and "x:finisce presto" not in esiti and esiti["x:tratto"] == "collocato", esiti
+
+
+def prova_smentito():
+    """Un limite della mappa più lungo del tratto dell'ordinanza (L237 a Glanegg): si toglie solo lì, solo se è proprio quello e solo dalla strada con quel numero."""
+    import osmium
+    q = tempfile.mkdtemp(); mappa, fuori, elenco, rap = (os.path.join(q, n) for n in ("m.osm.pbf", "f.osm.pbf", "d.json", "r.tsv"))
+    W = lambda i, n, **t: osmium.osm.mutable.Way(id=i, nodes=n, tags={"highway": "secondary", **{k.replace("__", ":"): v for k, v in t.items()}}, version=1)
+    with osmium.SimpleWriter(mappa) as w:
+        for s in range(3):
+            for i in range(41): w.add_node(osmium.osm.mutable.Node(id=100 * s + 1 + i, location=(13 + s * .0002, 47 + i * 100 * M), version=1))
+        w.add_node(osmium.osm.mutable.Node(id=501, location=(13, 47 + 1999 * M), version=1))            # un pezzetto di 1 m: rimasto col vecchio limite chiudeva tutta la L237
+        w.add_way(W(1, list(range(1, 21)), ref="L 1", maxweight="7.5", trailer="no")); w.add_way(W(2, [20, 501, 21], ref="L 1", bridge="yes", maxweight="7.5")); w.add_way(W(3, list(range(21, 32)), ref="L 1", maxweight="7.5", maxweight__conditional="none @ destination"))
+        w.add_way(W(4, list(range(31, 42)), ref="L 1", maxweight="5")); w.add_way(W(5, list(range(101, 142)), maxweight="7.5")); w.add_way(W(6, list(range(201, 242)), ref="L 2", maxweight="7.5"))
+    L = lambda a, b: [[[13, 47 + a * M], [13, 47 + b * M]]]; D = lambda i, a, b, **k: {"id": f"x:{i}", "fonte": "x", "strada": "L1", "verso": 0, "tipo": "massa", "eccetto": None, "linee": L(a, b), **k}
+    def giro(*righe):
+        json.dump({"divieti": list(righe)}, open(elenco, "w")); detto = io.StringIO()
+        with contextlib.redirect_stdout(detto): colloca.principale(mappa, None, elenco, fuori, rap)
+        out = {}
+        for o in osmium.FileProcessor(fuori, osmium.osm.WAY): out.setdefault(o.id, []).append((len(o.nodes) - 1, {t.k: t.v for t in o.tags if t.k not in ("highway", "ref", "bridge", "trailer")}))
+        return out, detto.getvalue()
+    togli = D("tolto", 1000, 4000, tipo="smentito", togli={"maxweight": "7.5"}, attesi=2000); sette = {"maxweight": "7.5"}
+    o, detto = giro(togli, D("zona", 1000, 1500, t=25), D("vero", 2500, 2800, t=7.5, chi=["agricoli"]))
+    # la strada prima del tratto resta com'era; poi il 25 t che il 7,5 t copriva; poi niente, ponte compreso; e il 7,5 t vero torna nel suo pezzo, senza la deroga della mappa
+    assert o[1] == [(10, sette), (5, {"maxweight": "25"}), (4, {})] and o[2] == [(2, {})], o
+    assert o[3] == [(5, {}), (3, {"maxweight": "7.5", "nm:except": "7.5 agricoli"}), (2, {})], o[3]
+    # il 5 t non è quello smentito; la strada senza numero e quella con un altro numero, a 15 e 30 m, non c'entrano
+    assert o[4] == [(10, {"maxweight": "5"})] and o[5] == [(40, sette)] and o[6] == [(40, sette)] and "tolto da 2000 m" in detto and "AVVISO" not in detto, (o, detto)
+    assert "x:tolto" in open(rap).read() and open(rap).read().count("\ntolto\t") == 1
+    # se nella mappa non c'è più, o è cambiato, lo si dice a una persona, e non si tocca niente
+    o, detto = giro(D("tolto", 3000, 4000, tipo="smentito", togli={"maxweight": "7.5"}, attesi=1000)); assert "AVVISO x:tolto: tolti 0 m su 1000" in detto and o[4] == [(10, {"maxweight": "5"})], detto
+
+
+def prova_smentito_ai_capi():
+    """Togliere un limite apre una strada: mai oltre il capo del tratto (sulla L217 il portale da 3,5 m sta 5 m dopo), né su un tornante, né su un limite scritto diverso."""
+    import osmium
+    q = tempfile.mkdtemp(); mappa, fuori, elenco = (os.path.join(q, n) for n in ("m.osm.pbf", "f.osm.pbf", "d.json")); cento = range(0, 1001, 100)
+    vie = {  # numero: (punti in metri, etichette, linea del tratto, metri attesi, segmenti tolti)
+        1: ([(0, y) for y in (*cento, 1005, 1010, 1100)], {}, [(0, 0), (0, 1000)], 1000, 10),                     # segmenti corti dopo il capo: la metà del primo sta a 2,5 m
+        2: ([(0, y) for y in cento] + [(18, y) for y in range(1000, 400, -100)], {}, [(0, 0), (0, 1000)], 1000, 10),      # un tornante che torna indietro a 18 m
+        3: ([(0, y) for y in (0, 500, 1000, 1600)], {}, [(0, 0), (0, 1310)], 1000, 2),                             # un segmento lungo a cavallo del capo resta chiuso
+        4: ([(0, y) for y in (0, 200, 400, 405, 500)], {}, [(0, 0), (0, 400), (0, 400)], 400, 2),                  # il punto finale doppio non nasconde il capo
+        5: ([(0, y) for y in (0, 200, 400)], {"maxweight:conditional": "3.5 @ (22:00-06:00)"}, [(0, 0), (0, 400)], 400, 2),      # il divieto di notte è un altro e resta
+        6: ([(0, y) for y in (0, 200, 400)], {"maxweight": "7.5 t"}, [(0, 0), (0, 400)], 400, 0),                  # scritto in un altro modo: resta chiusa, e lo si dice
+        7: ([(0, y) for y in (0, 200, 400)], {}, [], 400, 0),                                                      # senza linea non si ferma tutto il resto
+        8: ([(3, y) for y in (0, 200, 400)], {"ref": "L 99"}, [(0, 0), (0, 400)], 0, 0)}                           # la complanare a 3 m ha un altro numero
+    P = lambda n, x, y: (13 + n * .01 + x * M / .682, 47 + y * M)
+    with osmium.SimpleWriter(mappa) as w:
+        for n, (punti, *_) in vie.items():
+            for i, p in enumerate(punti): w.add_node(osmium.osm.mutable.Node(id=100 * n + i, location=P(n, *p), version=1))
+        for n, (punti, t, *_) in vie.items(): w.add_way(osmium.osm.mutable.Way(id=n, nodes=[100 * n + i for i in range(len(punti))], tags={"highway": "secondary", "ref": f"L {n}", "maxweight": "7.5", **t}, version=1))
+    json.dump({"divieti": [{"id": f"x:{n}", "fonte": "x", "strada": f"L{n}", "verso": 0, "tipo": "smentito", "eccetto": None, "togli": {"maxweight": "7.5"}, "attesi": m, "linee": [[P(n, *p) for p in l]] if l else []}
+                           for n, (_, _, l, m, _) in vie.items()]}, open(elenco, "w")); detto = io.StringIO()
+    with contextlib.redirect_stdout(detto): colloca.principale(mappa, None, elenco, fuori, os.path.join(q, "r.tsv"))
+    tolti = dict.fromkeys(vie, 0); resta = {}
+    for o in osmium.FileProcessor(fuori, osmium.osm.WAY):
+        if "maxweight" not in o.tags: tolti[o.id] += len(o.nodes) - 1; resta[o.id] = o.tags.get("maxweight:conditional"); assert o.nodes[0].ref == 100 * o.id, o
+    assert tolti == {n: x[4] for n, x in vie.items()} and resta[5] == "3.5 @ (22:00-06:00)", (tolti, resta)
+    assert [r.split(":")[1] for r in detto.getvalue().splitlines() if r.startswith("AVVISO x:")] == ["6", "7"], detto.getvalue()
+
+
+def prova_smentito_come_mai_scritto():
+    """Tolto il limite, i divieti ufficiali devono cadere come su una mappa che non l'ha mai avuto: leggere ancora le etichette vecchie, in un punto qualunque
+    del giro, lascerebbe deroghe senza limite o chiuderebbe chi ha la deroga della zona."""
+    import osmium
+    q = tempfile.mkdtemp(); fuori, elenco, rap = (os.path.join(q, n) for n in ("f.osm.pbf", "d.json", "r.tsv"))
+    L = lambda n, *t: [[[13 + n * .01, 47 + a * M], [13 + n * .01, 47 + b * M]] for a, b in t]
+    D = lambda n, *t, **k: {"id": f"x:{n}{k.get('verso', '')}", "fonte": "x", "strada": f"L{n}", "verso": 0, "tipo": "massa", "eccetto": "destinazione", "linee": L(n, *t), **k}
+    zona = {"gruppo": "g", "zona": {"Z": ["AT-1"], "Q": ["AT-1"]}}
+    righe = [D(1, (0, 1000), t=3.5, solo_camion=True, **zona), D(2, (0, 1000), t=None, tipo="camion", **zona), D(3, (0, 1000), t=12, verso=1), D(3, (0, 1000), t=12, verso=-1),
+             D(4, (0, 1000), t=7.5, solo_camion=True), D(5, (0, 400), (500, 1000), t=7.5, solo_camion=True), D(6, (0, 1000), t=7.5), D(7, (0, 1000), t=5, eccetto=None), D(8, (0, 1000), t=18, eccetto=None, orari="22:00-06:00")]
+    esiti = []
+    for tag, tolti in (({}, []), ({"maxweight": "7.5"}, [D(n, (0, 1000), tipo="smentito", togli={"maxweight": "7.5"}, attesi=1000) for n in range(1, 9)])):
+        mappa = os.path.join(q, f"m{len(tag)}.osm.pbf")
+        with osmium.SimpleWriter(mappa) as w:
+            for n in range(1, 9):
+                for i in range(11): w.add_node(osmium.osm.mutable.Node(id=100 * n + i, location=(13 + n * .01, 47 + i * 100 * M), version=1))
+            for n in range(1, 9): w.add_way(osmium.osm.mutable.Way(id=n, nodes=[100 * n + i for i in range(11)], tags={"highway": "secondary", "ref": f"L {n}", **tag}, version=1))
+        json.dump({"divieti": righe + tolti, "zone": {"AT-1": {"poligoni": []}}}, open(elenco, "w"))
+        with contextlib.redirect_stdout(io.StringIO()): colloca.principale(mappa, None, elenco, fuori, rap)
+        esiti.append(([(o.id, [x.ref for x in o.nodes], {t.k: t.v for t in o.tags}) for o in osmium.FileProcessor(fuori, osmium.osm.WAY)], [r for r in open(rap) if not r.startswith("tolto")]))
+    assert esiti[0][0] == esiti[1][0], [x for x in zip(*(e[0] for e in esiti)) if x[0] != x[1]]
+    assert esiti[0][1] == esiti[1][1] and "nm:zone" in str(esiti[0]), "il rapporto è diverso"
 
 
 def prova_giro_zone():

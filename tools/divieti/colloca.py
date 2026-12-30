@@ -31,6 +31,7 @@ PASSO_M = 300.0         # ogni quanto si guarda se l'altra carreggiata è già u
 GIRO_M = 3000.0         # più corto di così non è un andata e ritorno: le carreggiate si toccano lì vicino, o è un tornante
 META_KM = 3.0           # fin dove si va avanti e indietro lungo la strada per capire da che parte sta un posto nominato dalla fonte
 META_MAX_M = 80000.0
+LARGO_SMENTITO = 12.0   # per togliere un limite: la mappa può essere ridisegnata di qualche metro, ma un tornante che torna indietro è più largo
 LARGO_LINEA = 25.0      # la linea ufficiale e quella di OSM
 LARGO_ANONIMA = 16.0    # lo stesso, se la fonte non dice che strada è: più in là è un'altra. In Francia le due mappe si scostano anche di 12-13 m (Pontoise, Beausoleil)
 LARGO_OLANDA = 12.0     # l'Olanda disegna anche ciclabili e corsie dei bus: i loro limiti finivano sulla strada accanto (Jan Steenstraat 3,4 m, Evenaar ad Almere, 30/12/2026)
@@ -69,14 +70,18 @@ def senso_unico(tag, classe):
 
 
 class Via:
-    __slots__ = ("id", "nodi", "punti", "tag", "sigle", "classe", "senso", "coperti", "zone")
+    __slots__ = ("id", "nodi", "punti", "tag", "sigle", "classe", "senso", "coperti", "zone", "tolti")
 
     def __init__(self, id, nodi, punti, tag):
         self.id, self.nodi, self.punti, self.tag = id, nodi, punti, tag
         self.sigle = sigle(tag.get("ref")) | sigle(tag.get("nat_ref")) | sigle(tag.get("old_ref") if "ref" not in tag else None)
         self.classe = tag["highway"].replace("_link", "")
         self.senso = senso_unico(tag, self.classe)
-        self.coperti, self.zone = {}, {}
+        self.coperti, self.zone, self.tolti = {}, {}, {}
+
+    def qui(self, i):
+        """Le etichette della mappa sul segmento i, senza quelle che un'ordinanza smentisce."""
+        return {k: x for k, x in self.tag.items() if k not in self.tolti[i]} if i in self.tolti else self.tag
 
 
 # ---------------------------------------------------------------- il righello di una strada
@@ -666,7 +671,7 @@ def cuci(vie, sciolti, duri, buco=BUCO_M, fondo=CODA_M):
             n = coda.pop()
             for v, i in nodi.get(n, ()):
                 s = via if v.nodi[i] == n else -via; k = (v.id, i, s)
-                if k in pezzo or (v.id, i, -s) in pezzo or k in visti or k in fatti or n == inizio and not altro((n, via), v, i) or s not in sensi(v) or not chi(v) & chi(v0) or not sciolto(v.tag, r, s) or inverte(n, v, i, s): continue
+                if k in pezzo or (v.id, i, -s) in pezzo or k in visti or k in fatti or n == inizio and not altro((n, via), v, i) or s not in sensi(v) or not chi(v) & chi(v0) or not sciolto(v.qui(i), r, s) or inverte(n, v, i, s): continue
                 pezzo[k] = (v, i, s, geo.metri(v.punti[i], v.punti[i + 1])); m = v.nodi[i + 1] if v.nodi[i] == n else v.nodi[i]
                 if altro((m, -via), v, i): capi.add(m)
                 elif m not in coda: coda.append(m)
@@ -683,7 +688,7 @@ def deroghe(vie, sciolti, duri):
     pezzo, in quel senso, vince. Quella che vale nei due sensi si scrive senza senso."""
     per = {}
     for v, i, r, s in [(v, i, r, s) for v, i, r, verso in sciolti for s in sensi(v, verso)] + rammenda(vie, sciolti, duri):
-        if (v.id, i, s) not in duri: per.setdefault((v.id, i), (v, {}))[1].update(sciolto(v.tag, r, s))
+        if (v.id, i, s) not in duri: per.setdefault((v.id, i), (v, {}))[1].update(sciolto(v.qui(i), r, s))
     for (_, i), (v, d) in per.items():
         for b in ("maxweight", *PESANTI, "hgv"):
             f, g = (d.get(b + LATO[s] + ":conditional") for s in (1, -1))
@@ -695,7 +700,28 @@ def deroghe(vie, sciolti, duri):
 
 def adesso(v, i):
     """Le etichette del segmento i con i divieti messi finora; None vuol dire tolta."""
-    return {k: x for k, x in {**v.tag, **v.coperti.get(i, {})}.items() if x is not None}
+    return {k: x for k, x in {**v.qui(i), **v.coperti.get(i, {})}.items() if x is not None}
+
+
+def smentisci(vie, righe):
+    """Un limite che la mappa porta oltre il tratto dell'ordinanza si toglie da lì, ma solo se c'è ancora proprio quello: OpenStreetMap di solito ha ragione, e
+    ogni riga qui è stata letta a mano (L237 a Glanegg: 7,5 t su 6 km invece di 3,2, 30/12/2026). Escono le righe con i metri tolti.
+    Per aprire serve il numero della strada, non basta la linea accanto, e il pezzo deve starci tutto: né un tornante che torna indietro né un segmento che
+    esce dal capo. E non si usa `copri`, che salta i pezzi corti: 1 m col vecchio limite chiude tutto."""
+    out = []
+    for r in righe:
+        m = 0.0; g = geo.Griglia(); capi = set()
+        for n, l in enumerate(r["linee"]):
+            l = [p for p, q in zip(l, [None, *l]) if p != q]; capi |= {(n, 0, 0.0), (n, len(l) - 2, 1.0)}      # un punto finale doppio nasconderebbe il capo
+            for j, (a, b) in enumerate(zip(l, l[1:])): g.metti(a, b, (n, j))
+        for v, i in ((v, i) for v in vie if sigla(r["strada"]) in v.sigle for i in range(len(v.punti) - 1)):
+            a, b = v.punti[i], v.punti[i + 1]; qui = [min(g.vicini(p, LARGO_SMENTITO), key=lambda x: x[0], default=None) for p in (a, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), b)]
+            if None in qui or qui[1][0] > .5 and (*qui[1][4], qui[1][1]) in capi: continue      # il mezzo sta oltre il capo della linea
+            # la deroga per chi consegna se ne va col suo limite; un divieto a ore è un'altra cosa, e resta
+            k = {k for k, t in r["togli"].items() if v.tag.get(k) == t}; k |= {x + ":conditional" for x in k if salvo_consegne(v.tag, x)}
+            if k: v.tolti.setdefault(i, set()).update(k); m += geo.metri(a, b)
+        out.append((r, m))
+    return out
 
 
 def ripiega_limiti(tag, c):
@@ -1016,7 +1042,8 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             g = rig.get(sigla(r["strada"]))
             if g and r.get("mete") and not getattr(g[0], "intera", False): r["verso"] = verso_le_mete(r, min(g, key=lambda x: max(x.metro(k)[1] for k in r["km"])), luoghi)
             r["linee"] = linee_dai_km(r, g, [v for x in (sigla(r["strada"]), *parenti(sigla(r["strada"]))) for v in per.get(x, ())]) if g else []; r["_km"] = True
-    rete = Rete(vie); righe = []; duri, sciolti = set(), []; cartelli.stende(divieti, rete, sigla)
+    smentiti = [r for r in divieti if r["tipo"] == "smentito"]; divieti = [r for r in divieti if r["tipo"] != "smentito"]
+    rete = Rete(vie); righe = []; duri, sciolti = set(), []; cartelli.stende(divieti, rete, sigla); via = smentisci(vie, smentiti)
     vecchio = os.path.isdir(MOTORE) and not os.path.exists(os.path.join(MOTORE, "WayDirections.kt"))
     if vecchio: print("AVVISO il motore di questa mappa non legge i limiti senso per senso: i divieti senza deroga di un senso solo diventano «solo destinazione»")
     confini = dogane(pbf) if any(r.get("fonte") == "kozut" for r in divieti) else []
@@ -1035,19 +1062,19 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             if r["verso"] and v.senso and senso * r["verso"] != v.senso: continue
             l = geo.metri(v.punti[i], v.punti[i + 1]); m_tot += l
             n = v.tag.get("ref") or v.tag.get("name") or v.classe; nomi[n] = nomi.get(n, 0) + l
-            k = quale(v.tag, r); det[k] = det.get(k, 0) + l
+            k = quale(v.qui(i), r); det[k] = det.get(k, 0) + l
             c = corsie(r, v, i, confini); q = {**r, "_verifica": True} if c == "via" else {**r, "eccetto": "non detto"} if c else r
             if c: r["_corsie"] = c
             pezzi.setdefault((v.id, i), (v, []))[1].append((q, verso)); suoi.append((v, i, verso, l, not r.get("_verifica") and k in ("uguale", "altro") and not c))
             if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica") and not r.get("orari"): duri |= {(v.id, i, s) for s in sensi(v, verso)}
-            if sciolto(v.tag, q, verso): sciolti.append((v, i, q, verso))
+            if sciolto(v.qui(i), q, verso): sciolti.append((v, i, q, verso))
             segna_zona(v, i, q, verso)
         r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
         posti.append((r, presi, tot, m_tot, det, suoi))
     # tutti i divieti di un pezzo insieme, non uno alla volta: il risultato non dipende dall'ordine dell'elenco
     m, nuove = 0.0, {}
     for (w, i), (v, qui) in pezzi.items():
-        c, nuove[w, i], fissi = decidi(v.tag, qui, vecchio)
+        c, nuove[w, i], fissi = decidi(v.qui(i), qui, vecchio)
         if c: v.coperti.setdefault(i, {}).update(c)
         for r, verso in fissi: scrivi_eccezioni(v.coperti.setdefault(i, {}), r, 0 if vecchio else verso)
         if fissi: m += geo.metri(v.punti[i], v.punti[i + 1])
@@ -1071,15 +1098,23 @@ def principale(pbf, punti, file, fuori, rapporto=None):
     if m: print(f"deroga per chi consegna aggiunta a limiti che la mappa aveva già: {m / 1000:.0f} km")
     m = 0.0; usate = set()
     for v in vie:
-        for c in v.coperti.values(): ripiega_eccezioni(c); ripiega_limiti(v.tag, c)
+        for i, c in v.coperti.items(): ripiega_eccezioni(c); ripiega_limiti(v.qui(i), c)
         for i, voci in v.zone.items():
-            if e := etichetta_zone(adesso(v, i) if "hgv" in v.coperti.get(i, {}) else v.tag, voci): v.coperti.setdefault(i, {})["nm:zone"] = e; usate |= codici_zone(e); m += geo.metri(v.punti[i], v.punti[i + 1])
+            if e := etichetta_zone(adesso(v, i) if "hgv" in v.coperti.get(i, {}) else v.qui(i), voci): v.coperti.setdefault(i, {})["nm:zone"] = e; usate |= codici_zone(e); m += geo.metri(v.punti[i], v.punti[i + 1])
     if usate: print(f"deroga che vale solo per una zona: {m / 1000:.0f} km, {len(usate)} zone")
     # non ci si ferma: grafo-nm.yml farebbe la mappa senza nessun divieto ufficiale. Una zona senza confine per il motore non vale, cioè la strada resta chiusa
     if senza := usate - set(dati.get("zone") or {}): print("AVVISO zone delle deroghe senza confini, non valgono: " + ", ".join(sorted(senza)))
     if usate and fuori:
         with open(os.path.join(os.path.dirname(fuori), "zone-camion.json"), "w", encoding="utf8") as f:
             json.dump({k: z for k, z in dati["zone"].items() if k in usate or k.startswith("_")}, f, ensure_ascii=False, separators=(",", ":"))
+    for v in vie:
+        for i, kk in v.tolti.items():
+            for k in kk: v.coperti.setdefault(i, {}).setdefault(k, None)
+    for r, m in via:
+        print(f"limite della mappa smentito dall'ordinanza, {r['id']}: tolto da {m:.0f} m")
+        # la mappa è cambiata: corretta, o il limite è scritto in un altro modo e la strada è ancora chiusa. Lo deve guardare una persona
+        if abs(m - r["attesi"]) > 20: print(f"AVVISO {r['id']}: tolti {m:.0f} m su {r['attesi']}, la mappa è cambiata e la riga va riletta")
+        righe.append((r, "tolto" if m else "niente da togliere", m, 0, "", (r["linee"][0][0], r["linee"][-1][-1]) if r["linee"] else ""))
     if fuori: scrivi(pbf, fuori, {v.id: v for v in vie if v.coperti})
     if rapporto:
         with open(rapporto, "w", encoding="utf8") as f:

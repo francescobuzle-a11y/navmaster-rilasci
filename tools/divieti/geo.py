@@ -82,6 +82,36 @@ def piede(p, a, b):
     return math.hypot(ax + t * dx, ay + t * dy), t
 
 
+def dentro(p, poligoni):
+    """Se p sta in uno dei poligoni [[anello esterno, buchi…], …]."""
+    n = False
+    for a in (a for q in poligoni for a in q):
+        for (x0, y0), (x1, y1) in zip(a, a[1:] + a[:1]):
+            if (y0 > p[1]) != (y1 > p[1]) and p[0] < x0 + (p[1] - y0) * (x1 - x0) / (y1 - y0): n = not n
+    return n
+
+
+def senza(linee, poligoni):
+    """Le linee senza i pezzi che cadono nei poligoni, tagliate sul confine."""
+    out = []
+    for l in linee:
+        qui = [] if dentro(l[0], poligoni) else [l[0]]
+        for a, b in zip(l, l[1:]):
+            da, a_ = dentro(a, poligoni), dentro(b, poligoni)
+            if da != a_:
+                p, q = a, b
+                for _ in range(20):
+                    m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]
+                    if dentro(m, poligoni) == da: p = m
+                    else: q = m
+                qui.append([round(p[0], 6), round(p[1], 6)])
+            if a_ and len(qui) > 1: out.append(qui)
+            if a_: qui = []
+            else: qui.append(b)
+        if len(qui) > 1: out.append(qui)
+    return out
+
+
 class Griglia:
     """I tratti di tante linee in caselle, per trovare in fretta quelli vicini a un punto."""
 
