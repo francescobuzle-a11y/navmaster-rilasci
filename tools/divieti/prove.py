@@ -561,12 +561,60 @@ def prova_strada_accanto():
     linea = [[[9.0, 46.0], [9.0, 46.0 + 400 * M]]]; r = {"fonte": "x", "id": "x", "tipo": "altezza", "m": 3.4, "eccetto": None, "verso": 0, "linee": linea}
     su = lambda r, *vie: {v.id for v, _, _ in colloca.Rete(list(vie)).copri({**r})[0]}
     # Jan Steenstraat ad Almere: 3,4 m di una ciclabile a 23 m. Se la fonte dice il nome della via, la distanza conta meno
-    lontana = via(1, n(20, 0), name="Jan Steenstraat", highway="residential"); assert su(r, lontana) == set() and su({**r, "strada": "Jan Steenstraat"}, lontana) == {1} and su(r, via(1, n(8, 0), highway="residential")) == {1}
+    lontana = via(1, n(20, 0), name="Jan Steenstraat", highway="residential"); assert su(r, lontana) == set() and su({**r, "strada": "Jan Steenstraat"}, lontana) == {1} and su(r, via(1, n(13, 0), highway="residential")) == {1}
+    # l'Olanda ha anche le ciclabili nel suo elenco, e le due mappe combaciano meglio
+    assert su({**r, "fonte": "nl-verkeerstypen"}, via(1, n(13, 0), highway="residential")) == set() and su({**r, "fonte": "nl-verkeerstypen"}, via(1, n(8, 0), highway="residential")) == {1}
     # il passaggio sotto il palazzo è una stradina: la via che gli sta sopra non c'entra
     sotto, sopra = via(2, n(0, 100), highway="service", tunnel="building_passage"), via(3, n(6, 200), highway="residential", bridge="yes"); assert su(r, sotto, sopra) == {2}
     # un divieto verso nord accanto a un senso unico verso sud: la via B, a due sensi, è un'altra strada; se è senza nome può essere l'altra carreggiata
     r = {**r, "tipo": "massa", "t": 3.5, "verso": 1}; A = via(4, n(0, 300), name="Via A", highway="tertiary", oneway="-1")
     assert su(r, A, via(5, n(9, 400), name="Via B", highway="tertiary")) == set() and su(r, A, via(5, n(9, 400), name="Via A", highway="tertiary", oneway="yes")) == {5} == su(r, A, via(5, n(9, 400), highway="tertiary", oneway="yes"))
+
+
+def prova_bdtopo_verso():
+    """In BD TOPO il verso è quello in cui la strada si percorre: se OSM la disegna al contrario il divieto è comunque suo, nel senso in cui si va."""
+    M_X = 1 / (111320 * 0.6947); n = lambda x, base: [(base + i, (9.0 + x * M_X, 46.0 + i * 50 * M)) for i in range(9)]
+    r = {"fonte": "bdtopo", "id": "x", "tipo": "massa", "t": 6.0, "eccetto": "non detto", "verso": 1, "linee": [[[9.0, 46.0], [9.0, 46.0 + 400 * M]]]}
+    # quello che `principale` tiene: il senso della riga, letto lungo la via, dev'essere quello in cui la via si percorre
+    tiene = lambda r, *vie: {(v.id, s * r["verso"]) for v, _, s in colloca.Rete(list(vie)).copri({**r})[0] if not v.senso or s * r["verso"] == v.senso}
+    A = via(1, n(1, 0), name="Place Valle", oneway="-1", highway="tertiary"); B = via(2, n(9, 100), name="Avenue de Besagne", highway="tertiary"); C = via(3, n(9, 100), name="Place Valle", oneway="yes", highway="tertiary")
+    assert tiene(r, A) == {(1, -1)} == tiene(r, A, B) and tiene(r, A, C) == {(3, 1)}, (tiene(r, A), tiene(r, A, B), tiene(r, A, C))
+    # le altre fonti il senso del divieto lo dicono davvero: su chi va dall'altra parte non si mette
+    assert tiene({**r, "fonte": "sevas"}, A) == set() and tiene(r, via(1, n(9, 0), name="Place Valle", oneway="-1", highway="tertiary")) == set()
+
+
+def prova_gemella_col_nome():
+    """Una via divisa in due che ha il nome e non il numero (Rue de Gaillardon a Melun): un divieto dei due versi va su tutte e due le carreggiate."""
+    M_X = 1 / (111320 * 0.6947); n = lambda x, base: [(base + i, (9.0 + x * M_X, 46.0 + i * 50 * M)) for i in range(9)]
+    r = {"fonte": "x", "id": "x", "tipo": "massa", "t": 3.5, "eccetto": None, "verso": 0, "linee": [[[9.0, 46.0], [9.0, 46.0 + 400 * M]]]}
+    su = lambda *vie: {v.id for v, _, _ in colloca.Rete(list(vie)).copri({**r})[0]}; una = via(1, n(0, 0), name="Rue G", oneway="yes", highway="tertiary")
+    altra = lambda x, **t: via(2, n(x, 100), **{"name": "Rue G", "oneway": "-1", "highway": "tertiary", **t})
+    assert su(una, altra(8)) == {1, 2} == su(una, altra(18)) and su(una, altra(24)) == {1} == su(una, altra(8, oneway="yes")) == su(una, altra(8, name="Rue H")) == su(una, altra(8, highway="service"))
+    # Olanda e SEVAS hanno una riga per carreggiata: un limite scritto su una sola non passa all'altra (Vuurtorenstraat a Urk, Karl-Marx-Straße a Dortmund), anche se
+    # la strada ha il numero. Se invece la linea è una sola e corre in mezzo, è di tutte e due
+    for t in ({}, {"ref": "N 1"}):
+        a, b = via(1, n(1, 0), name="Rue G", oneway="yes", highway="tertiary", **t), altra(9, **t); q = {**r, "fonte": "nl-lengtebeperkingen", "tipo": "lunghezza", "m": 6}; su2 = lambda r, *vie: {v.id for v, _, _ in colloca.Rete(list(vie)).copri({**r})[0]}
+        assert su2(q, a, b) == {1} == su2({**r, "fonte": "sevas", "osm": 1}, a, b) and su2(q, via(1, n(-4, 0), name="Rue G", oneway="yes", highway="tertiary", **t), altra(5, **t)) == {1, 2} == su2({**r, "fonte": "nl-verkeerstypen"}, a, b)
+
+
+def prova_orari():
+    """Un divieto a orario che vale sempre è un divieto; due orari sulla stessa strada si sommano."""
+    s, T = colloca.settimana, colloca.SEMPRE
+    assert s("00:00-23:59") == s("00:00-00:00") == s("Mo-Su") == s("21:00-06:00; 06:00-21:00") == s("06:00-21:00,21:00-06:00") == T
+    assert s("Mo-Fr 07:00-19:00") == s("Mo,Tu,We-Fr 07:00-19:00") and bin(s("Mo-Fr 07:00-19:00")).count("1") == 5 * 720 and s("Su 22:00-06:00") & 1 and s("PH") is None is s("Mar-Oct 08:00-12:00") is s("sunrise-sunset") and s("Fr-Mo") == s("Fr,Sa,Su,Mo")
+    L = [[[9.0, 46.0], [9.0, 46.1]]]; r = lambda i, ore, ecc, **k: {"fonte": "x", "id": i, "tipo": "camion", "t": 3.5, "eccetto": ecc, "verso": 0, "linee": L, "orari": ore, **k}
+    sensi = lambda x: [(a["eccetto"], a["t"], a["orari"], v) for a, v in x]
+    # Melun: la notte nessuno, il giorno chi consegna. In transito mai, e la notte resta scritta
+    notte, giorno = r("n", "21:00-06:00", None), r("g", "06:00-21:00", "destinazione"); f, o = colloca.insieme([(notte, 0), (giorno, 0)]); assert sensi(f) == [("destinazione", 3.5, "", 0)] and sensi(o) == [(None, 3.5, "21:00-06:00", 0)]
+    assert colloca.insieme([(notte, 0), ({**giorno, "orari": "07:00-21:00"}, 0)])[0] == [] == colloca.insieme([(notte, 1), (giorno, -1)])[0]
+    # un senso solo: il giorno vale solo in avanti, e indietro resta la notte
+    f, o = colloca.insieme([(notte, 0), (giorno, 1)]); assert sensi(f) == [("destinazione", 3.5, "", 1)] and sensi(o) == [(None, 3.5, "21:00-06:00", 0)]
+    # la stessa deroga in tutti e due: non resta niente da dire a parte. 3,5 t la notte e 12 t il giorno: sempre fermo è solo chi passa le 12 t
+    f, o = colloca.insieme([({**notte, "eccetto": "non detto"}, 0), (giorno, 0)]); assert sensi(f) == [("destinazione", 3.5, "", 0)] and o == []
+    f, o = colloca.insieme([(notte, 0), ({**giorno, "eccetto": None, "t": 12, "tipo": "massa"}, 0)]); assert sensi(f) == [(None, 12, "", 0)] and sensi(o) == [(None, 3.5, "21:00-06:00", 0)]
+    e = colloca.etichette({}, notte, 0); assert colloca.etichette(e, r("h", "Sa 13:00-15:00", None), 0) == {"hgv:conditional": "no @ (21:00-06:00; Sa 13:00-15:00)"} and colloca.etichette(e, r("h", "22:00-05:00", None), 0) == {}
+    o = {"hgv:conditional": "no @ (22:00-06:00)"}; assert colloca.etichette(o, r("n", "23:00-05:00", None), 0) == {} and colloca.etichette(o, r("n", "09:00-12:00", None), 1) == {"hgv:forward:conditional": "no @ (09:00-12:00)"}
+    assert colloca.etichette({"hgv:conditional": "no @ (weight>7.5)"}, notte, 0) == {} == colloca.etichette({"hgv:conditional": "no @ (Mo-Fr 07:00-19:00 AND weight>7.5)"}, notte, 0)
 
 
 def prova_senso_unico():
@@ -735,6 +783,9 @@ def prova_senso_etichette():
     assert e({"maxweight:backward": "3.5"}, r(), 1) and e({"hgv:backward": "no"}, r(), 1) and e({"hgv:backward:conditional": "no @ (22:00-05:00)"}, r(orari="22:00-05:00"), 1)
     # la deroga di un senso solo non apre l'altro
     q = {"tipo": "massa", "t": 7.5, "eccetto": "destinazione"}
+    # l'Austria il limite lo scrive quasi sempre come classe dei soli camion (L1265 a Schörfling)
+    assert colloca.sciolto({"maxweightrating:hgv": "7.5"}, q, 1) == {"maxweightrating:hgv:forward:conditional": d} and colloca.sciolto({"maxweightrating:hgv": "7.5"}, q) == {"maxweightrating:hgv:conditional": d}
+    assert not colloca.sciolto({"maxweightrating:hgv": "7.5", "bridge": "yes"}, q) and not colloca.sciolto({"maxweightrating:hgv": "12"}, q) and not colloca.sciolto({"maxweightrating:hgv": "7.5", "maxweightrating:hgv:conditional": "none @ delivery"}, q)
     assert colloca.sciolto({"maxweight": "7.5", "hgv": "no"}, q, 1) == {"maxweight:forward:conditional": d, "hgv:forward:conditional": "yes @ destination"} and colloca.sciolto({"maxweight": "7.5", "maxweight:forward:conditional": d}, q, 1) == {}
     # il motore di prima non legge i limiti di un senso: diventano «solo destinazione» in quel senso, che legge
     assert colloca.di_prima({"maxweight:forward": "7.5"}) == {"maxweightrating:hgv:forward": "7.5", "maxweightrating:hgv:forward:conditional": d} == colloca.di_prima({"maxweightrating:hgv:forward": "7.5"})
