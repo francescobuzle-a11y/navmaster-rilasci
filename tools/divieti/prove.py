@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Le prove della raccolta dei divieti, senza rete: lettori su righe vere accorciate, righello su una strada inventata,
 e il giro completo su una mappa piccola. Uso: prove.py (serve pyosmium)."""
-import contextlib, io, json, math, os, re, sys, tempfile
+import contextlib, io, itertools, json, math, os, re, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aperti, base, cartelli, colloca, geo, raccogli, zone
@@ -535,10 +535,12 @@ def prova_sbg():
 def prova_due_limiti():
     """Lo stesso pezzo di strada con un limite per tutti e uno più basso salvo chi consegna: valgono tutti e due, in qualunque ordine arrivino."""
     def metti(tag, *righe):
-        c = {}
-        for t, ecc, verso, *altro in righe:
-            c.update(colloca.etichette({k: x for k, x in {**tag, **c}.items() if x is not None}, {"tipo": "massa", "t": t, "eccetto": ecc, **(altro[0] if altro else {})}, verso))
-        colloca.ripiega_limiti(tag, c); return {k: x for k, x in {**tag, **c}.items() if x is not None}
+        esce = []
+        for r in itertools.permutations(righe):
+            c, _, _ = colloca.decidi(tag, [({"tipo": "massa", "t": t, "eccetto": ecc, **(altro[0] if altro else {})}, verso) for t, ecc, verso, *altro in r])
+            colloca.ripiega_limiti(tag, c); esce.append({k: x for k, x in {**tag, **c}.items() if x is not None})
+        assert all(e == esce[0] for e in esce), esce                 # l'ordine dell'elenco non conta
+        return esce[0]
     s = "none @ destination"; tutti = {"maxweight": "13", "maxweightrating:hgv": "2.5", "maxweightrating:hgv:conditional": s}; d = "destinazione"
     # Chemin de Pedeguien ad Auriol: due righe ufficiali, nei due ordini; o il limite per tutti è già in OSM, o ci è già quello con la deroga
     assert metti({}, (2.5, d, 0), (13, None, 0)) == metti({}, (13, None, 0), (2.5, d, 0)) == metti({"maxweight": "13"}, (2.5, d, 0)) == metti({"maxweight": "2.5", "maxweight:conditional": s}, (13, None, 0)) == tutti
@@ -546,7 +548,19 @@ def prova_due_limiti():
     assert metti({}, (7.5, d, 0), (5, None, 0)) == {"maxweight": "5"} == metti({}, (5, None, 0), (7.5, d, 0))
     assert metti({}, (7.5, d, 0), (7.5, None, 0)) == {"maxweight": "7.5", "maxweight:conditional": s} and metti({"maxweight": "7.5"}, (7.5, d, 0)) == {"maxweight": "7.5"}
     # un senso solo: il limite per tutti di quel senso resta suo
-    assert metti({}, (2.5, d, 0), (13, None, -1)) == {"maxweight": "2.5", "maxweight:conditional": s, "maxweight:backward": "13", "maxweightrating:hgv:backward": "2.5", "maxweightrating:hgv:backward:conditional": s}
+    assert metti({}, (2.5, d, 0), (13, None, -1)) == {"maxweight:backward": "13", "maxweightrating:hgv": "2.5", "maxweightrating:hgv:conditional": s}
+    assert metti({"maxweight": "2.5", "maxweight:conditional": s}, (13, None, -1)) == {"maxweight": "2.5", "maxweight:conditional": s, "maxweight:backward": "13", "maxweightrating:hgv:backward": "2.5", "maxweightrating:hgv:backward:conditional": s}
+    # a parità di peso la deroga vale nei sensi in cui c'è, e solo in quelli (Halifaxstraße, SEVAS)
+    assert metti({}, (3.5, d, 0), (3.5, None, 1)) == {"maxweight": "3.5", "maxweight:conditional": s} and metti({}, (3.5, d, 1), (3.5, None, 0)) == {"maxweight:backward": "3.5", "maxweightrating:hgv:forward": "3.5", "maxweightrating:hgv:forward:conditional": s}
+    # un limite più alto di un senso solo non copre quello più basso dei due, nemmeno se è già nella mappa
+    assert metti({}, (26, None, 1), (5, None, 0)) == {"maxweight": "5"} and metti({"maxweight:forward": "26"}, (5, None, 0)) == {"maxweight": "5", "maxweight:forward": "5"} and metti({}, (26, None, 0), (5, None, 1)) == {"maxweight": "26", "maxweight:forward": "5"}
+    assert metti({"maxweight:forward": "2.5", "maxweight:forward:conditional": s}, (13, None, 0)) == {"maxweight": "13", "maxweight:forward": "13", "maxweightrating:hgv:forward": "2.5", "maxweightrating:hgv:forward:conditional": s}
+    alto = lambda m, v: (None, None, v, {"tipo": "altezza", "m": m}); assert metti({}, alto(4, 1), alto(3.5, 0)) == {"maxheight": "3.5"} and metti({"maxheight:forward": "3.9"}, alto(3.5, 0)) == {"maxheight": "3.5", "maxheight:forward": "3.5"} and metti({"maxheight:forward": "3"}, alto(3.5, 0)) == {"maxheight": "3.5", "maxheight:forward": "3"}
+    # 5 t dei soli camion per tutti, 12 t salvo consegne in avanti: la deroga non apre niente (B)
+    assert metti({}, (12, d, 1), (5, None, 0, {"solo_camion": True})) == {"maxweightrating:hgv": "5"}
+    assert metti({"maxweight:forward": "2.5", "maxweight:forward:conditional": s}, (2.5, None, 0), (12, None, 1)) == {"maxweight:backward": "2.5", "maxweight:forward": "12", "maxweightrating:hgv:forward": "2.5", "maxweightrating:hgv:forward:conditional": s}
+    # tre insieme
+    assert metti({}, (2.5, d, 0), (13, None, 0), (7.5, d, 1)) == tutti == metti({}, (2.5, d, 0), (13, None, 0), (19, None, 1))
     # la mappa ferma già ogni camion oltre 12 t: due righe da 7,5 t salvo destinazione, una per senso, non lo aprono (E, 30/12/2026)
     o = {"maxweightrating:hgv": "12"}; assert metti(o, (7.5, d, 1), (7.5, d, -1)) == o == metti(o, (7.5, d, 0))
     o = {"maxweightrating:hgv:backward": "12"}; assert metti(o, (7.5, d, 0)) == {**o, "maxweightrating:hgv:forward": "7.5", "maxweightrating:hgv:forward:conditional": s}
@@ -569,6 +583,10 @@ def prova_strada_accanto():
     # un divieto verso nord accanto a un senso unico verso sud: la via B, a due sensi, è un'altra strada; se è senza nome può essere l'altra carreggiata
     r = {**r, "tipo": "massa", "t": 3.5, "verso": 1}; A = via(4, n(0, 300), name="Via A", highway="tertiary", oneway="-1")
     assert su(r, A, via(5, n(9, 400), name="Via B", highway="tertiary")) == set() and su(r, A, via(5, n(9, 400), name="Via A", highway="tertiary", oneway="yes")) == {5} == su(r, A, via(5, n(9, 400), highway="tertiary", oneway="yes"))
+    # la galleria che le passa sotto in senso contrario non manda via il divieto dalla strada di sopra (Avenue Juin a Tolone)
+    juin = via(6, n(4, 500), name="Avenue Juin", highway="primary", oneway="yes"); assert su(r, via(7, n(0, 600), name="Tunnel", ref="A 50", highway="motorway", oneway="-1", tunnel="yes"), juin) == {6}
+    # una strada divisa con due nomi: se la linea sta quasi in mezzo decide il verso (Avenue Magnan e Allées Courbet)
+    assert su(r, via(8, n(-3, 700), name="Allées Courbet", highway="tertiary", oneway="-1"), via(9, n(4, 800), name="Avenue Magnan", highway="tertiary", oneway="yes")) == {9}
 
 
 def prova_bdtopo_verso():
@@ -579,6 +597,8 @@ def prova_bdtopo_verso():
     tiene = lambda r, *vie: {(v.id, s * r["verso"]) for v, _, s in colloca.Rete(list(vie)).copri({**r})[0] if not v.senso or s * r["verso"] == v.senso}
     A = via(1, n(1, 0), name="Place Valle", oneway="-1", highway="tertiary"); B = via(2, n(9, 100), name="Avenue de Besagne", highway="tertiary"); C = via(3, n(9, 100), name="Place Valle", oneway="yes", highway="tertiary")
     assert tiene(r, A) == {(1, -1)} == tiene(r, A, B) and tiene(r, A, C) == {(3, 1)}, (tiene(r, A), tiene(r, A, B), tiene(r, A, C))
+    # mai su un'autostrada o in galleria: la canna della A50 sotto Tolone
+    for t in ({"highway": "motorway"}, {"highway": "primary", "tunnel": "yes"}): assert tiene({**r, "t": 19}, via(1, n(1, 0), ref="A 50", oneway="-1", **t)) == set()
     # le altre fonti il senso del divieto lo dicono davvero: su chi va dall'altra parte non si mette
     assert tiene({**r, "fonte": "sevas"}, A) == set() and tiene(r, via(1, n(9, 0), name="Place Valle", oneway="-1", highway="tertiary")) == set()
 
@@ -590,6 +610,9 @@ def prova_gemella_col_nome():
     su = lambda *vie: {v.id for v, _, _ in colloca.Rete(list(vie)).copri({**r})[0]}; una = via(1, n(0, 0), name="Rue G", oneway="yes", highway="tertiary")
     altra = lambda x, **t: via(2, n(x, 100), **{"name": "Rue G", "oneway": "-1", "highway": "tertiary", **t})
     assert su(una, altra(8)) == {1, 2} == su(una, altra(18)) and su(una, altra(24)) == {1} == su(una, altra(8, oneway="yes")) == su(una, altra(8, name="Rue H")) == su(una, altra(8, highway="service"))
+    # il tratto olandese è uno solo per i due sensi, e OSM lo divide per un pezzo: lì vale su tutte e due (N705)
+    q = {**r, "fonte": "nl-lengtebeperkingen", "tipo": "lunghezza", "m": 6}; p = [(900 + i, (9.0, 46.0 + (400 + i * 50) * M)) for i in range(5)]
+    assert {v.id for v, _, _ in colloca.Rete([una, altra(9), via(3, p, name="Rue G", highway="tertiary")]).copri({**q, "linee": [[[9.0, 46.0], [9.0, 46.0 + 600 * M]]]})[0]} == {1, 2, 3}
     # Olanda e SEVAS hanno una riga per carreggiata: un limite scritto su una sola non passa all'altra (Vuurtorenstraat a Urk, Karl-Marx-Straße a Dortmund), anche se
     # la strada ha il numero. Se invece la linea è una sola e corre in mezzo, è di tutte e due
     for t in ({}, {"ref": "N 1"}):
@@ -612,6 +635,11 @@ def prova_orari():
     # la stessa deroga in tutti e due: non resta niente da dire a parte. 3,5 t la notte e 12 t il giorno: sempre fermo è solo chi passa le 12 t
     f, o = colloca.insieme([({**notte, "eccetto": "non detto"}, 0), (giorno, 0)]); assert sensi(f) == [("destinazione", 3.5, "", 0)] and o == []
     f, o = colloca.insieme([(notte, 0), ({**giorno, "eccetto": None, "t": 12, "tipo": "massa"}, 0)]); assert sensi(f) == [(None, 12, "", 0)] and sensi(o) == [(None, 3.5, "21:00-06:00", 0)]
+    # le righe senza deroga bastano da sole: la terza, con la deroga o più alta, non allenta niente (E)
+    due = [(notte, 0), ({**giorno, "eccetto": None}, 0)]; f, o = colloca.insieme(due + [(r("k", "09:00-14:00", "destinazione"), 0)]); assert sensi(f) == [(None, 3.5, "", 0)] and o == []
+    f, o = colloca.insieme(due + [({**r("k", "09:00-14:00", None), "t": 12}, 0)]); assert sensi(f) == [(None, 3.5, "", 0)] and o == []
+    # 12 t sempre per tutti, 3,5 t sempre salvo consegne: due divieti fissi
+    f, o = colloca.insieme([({**notte, "t": 12}, 0), ({**giorno, "t": 12, "eccetto": None}, 0), ({**notte, "eccetto": "destinazione"}, 0), (giorno, 0)]); assert sorted(sensi(f), key=str) == sorted([(None, 12, "", 0), ("destinazione", 3.5, "", 0)], key=str) and o == [], (sensi(f), sensi(o))
     e = colloca.etichette({}, notte, 0); assert colloca.etichette(e, r("h", "Sa 13:00-15:00", None), 0) == {"hgv:conditional": "no @ (21:00-06:00; Sa 13:00-15:00)"} and colloca.etichette(e, r("h", "22:00-05:00", None), 0) == {}
     o = {"hgv:conditional": "no @ (22:00-06:00)"}; assert colloca.etichette(o, r("n", "23:00-05:00", None), 0) == {} and colloca.etichette(o, r("n", "09:00-12:00", None), 1) == {"hgv:forward:conditional": "no @ (09:00-12:00)"}
     assert colloca.etichette({"hgv:conditional": "no @ (weight>7.5)"}, notte, 0) == {} == colloca.etichette({"hgv:conditional": "no @ (Mo-Fr 07:00-19:00 AND weight>7.5)"}, notte, 0)
