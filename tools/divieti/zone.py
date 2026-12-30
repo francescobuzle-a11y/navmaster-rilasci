@@ -128,6 +128,8 @@ SALISBURGO = {
     # anche le frazioni Voregg e Moosegg di Scheffau, che non è tutta esentata
     "B159: ausgenommen Ziel- und Quellverkehr Kuchl, Golling, St. Koloman": ("ZQ", g("Kuchl, Golling an der Salzach, St. Koloman") + [RESTO]),
     "B320: gilt für Fahrten mit Quelle und Ziel außerhalb des Bundesgebietes": ("ZQ", [AUT]),
+    "B158: gilt für Fahrten mit Quelle und Ziel außerhalb des Bundesgebietes": ("ZQ", [AUT]),
+    "L227: gilt für Fahrten mit Quelle und Ziel außerhalb des Bundesgebietes": ("ZQ", [AUT]),
 }
 # colonna Ausnahmenl dell'elenco dell'Alta Austria (tagliata a 254 caratteri): come comincia
 OOE = {

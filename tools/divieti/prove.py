@@ -423,10 +423,13 @@ def prova_rammenda_senso():
     assert q([x for x in nord if x[:2] != (a, 4)] + sud, duri={(1, 4, 1)}) == [] and q([x for x in nord if x[:2] != (a, 4)] + sud, duri={(1, 4, -1)}) == [(1, 4, 1)]
     assert q([x for x in nord if not 2 <= x[1] < 9 or x[0] is b]) == [(1, i, 1) for i in range(2, 9)]                          # 140 m fra due pezzi: un buco
     assert q([(a, i, 1) for i in range(4)] + [(b, i, 1) for i in range(5, 10)]) == []                                      # uno va a nord e l'altro a sud: non è un buco fra i due
-    # in fondo solo 40 m, e un senso unico nel suo senso
-    assert q([(a, i, 1) for i in range(8)], vv=(a,)) == [(1, 8, 1), (1, 9, 1)] and q([(a, i, 1) for i in range(7)], vv=(a,)) == []
+    # in fondo solo 60 m (53 sulla L247 a Thumersbach), e un senso unico nel suo senso
+    assert q([(a, i, 1) for i in range(8)], vv=(a,)) == [(1, 8, 1), (1, 9, 1)] and q([(a, i, 1) for i in range(6)], vv=(a,)) == []
     u = via(3, n(10, 12), ref="B159", hgv="no", oneway="yes"); g = via(4, n(10, 12)[::-1], ref="B159", hgv="no", oneway="yes")
     assert q([(a, i, 1) for i in range(10)], vv=(a, u)) == [(3, 0, 1), (3, 1, 1)] and q([(a, i, 1) for i in range(10)], vv=(a, g)) == []
+    # dove le carreggiate si uniscono non si torna indietro: chi va a nord ha la deroga, la carreggiata accanto va a sud e no (B16 a Klingenbach, 30/12/2026)
+    y = lambda i, k: (i, (13.2001, 47.4 + k * 20 * M)); u = via(3, [n(10, 10)[0], y(50, 9), y(51, 8)], ref="B159", hgv="no", oneway="yes"); g = via(4, [n(10, 10)[0], y(52, 11), y(53, 12)], ref="B159", hgv="no", oneway="yes")
+    assert q([(a, i, 1) for i in range(10)], vv=(a, u)) == [] and q([(a, i, 1) for i in range(10)], vv=(a, g)) == [(4, 0, 1), (4, 1, 1)]
     # nell'altro senso la deroga c'è già, pezzo per pezzo: non ferma chi ricuce questo
     assert q(nord + [x for x in sud if x[0] is b or x[1] < 4]) == [(1, i, -1) for i in range(4, 10)]
     # un incrocio di Bischofshofen: chi viene dalla via di lato (nodo 21) e va a sud passa su due pezzetti che prendono la deroga l'uno dall'altro
@@ -512,24 +515,43 @@ def prova_zone():
 
 
 def prova_sbg():
-    """I divieti che il GIP non ha, dall'elenco del Land Salisburgo: L102, L242, B159 e B320, nei due sensi e con la loro zona."""
+    """I divieti che il GIP non ha, dall'elenco del Land Salisburgo, ognuno col peso, il senso, chi passa lo stesso e la zona dell'ordinanza."""
     r = {x["id"]: x for x in raccogli.austria_sbg()[0]}; zone_ = raccogli.at_zone()["zone"]
-    assert {k: (x["t"], x["verso"], x["zona"]["Z"] == x["zona"]["Q"], x.get("solo_zona")) for k, x in r.items()} == {"sbg:L102": (7.5, 0, True, None), "sbg:L242": (7.5, 0, True, None), "sbg:B159": (3.5, 0, True, None),
-                                                                                       "sbg:B320 ovest": (3.5, 0, True, True), "sbg:B320 est": (3.5, 0, True, True)}
-    assert r["sbg:B159"]["zona"]["Z"] == ["?", "AT-50204", "AT-50207", "AT-50211"] and r["sbg:B320 est"]["zona"]["Z"] == ["AT"] and all(c in zone_ or c == zone.RESTO for x in r.values() for c in x["zona"]["Z"])
+    # (tonnellate, senso, eccetto, peso della carta di circolazione e non quello vero, solo chi è fuori dalla zona, zone); un senso solo ce l'ha la L227, verso la B158
+    D = "destinazione"; AT = ["AT"]
+    assert {k[4:]: (x.get("t"), x["verso"], x["eccetto"], x.get("solo_camion", False), x.get("solo_zona", False), (x.get("zona") or {}).get("Z") if x.get("solo_zona") else bool(x.get("zona"))) for k, x in r.items()} == {
+        "L102": (7.5, 0, D, True, False, True), "L242": (7.5, 0, D, True, False, True), "B159": (3.5, 0, D, True, False, True), "B320 ovest": (3.5, 0, D, True, True, AT), "B320 est": (3.5, 0, D, True, True, AT),
+        "B158": (3.5, 0, D, True, True, AT), "L227": (3.5, -1, D, True, True, AT), "B99 Katschberg": (None, 0, D, False, False, False), "L225": (16, 0, D, True, False, False), "L247": (3.5, 0, D, True, False, False),
+        "L267": (26, 0, None, False, False, False), "B1 confine": (3.5, 0, None, True, False, False), "B96 notte": (None, 0, None, False, False, False)}
+    assert all(x["zona"]["Z"] == x["zona"]["Q"] for x in r.values() if x.get("zona"))
+    assert r["sbg:B159"]["zona"]["Z"] == ["?", "AT-50204", "AT-50207", "AT-50211"] and r["sbg:B320 est"]["zona"]["Z"] == ["AT"] and all(c in zone_ or c == zone.RESTO for x in r.values() if x.get("zona") for c in x["zona"]["Z"])
     assert {"AT-5", "AT-404", "AT-412", "AT-417"} < set(r["sbg:L102"]["zona"]["Z"]) and sum(c.startswith("DE-") for c in r["sbg:L102"]["zona"]["Z"]) == 8 and r["sbg:L102"]["zona"] == r["sbg:L242"]["zona"]
-    for x in r.values(): assert abs(geo.lunga(x["linee"][0]) / 1000 - x["km"][1] + x["km"][0]) < .2, x["id"]
+    for x in r.values(): assert abs(geo.lunga(x["linee"][0]) / 1000 - x["km"][1] + x["km"][0] - (1.4 if x["id"] == "sbg:B96 notte" else 0)) < .2, x["id"]
+    # la L227 è vietata andando verso la B158, che è a sud: contro il verso della linea, che va coi km. Tutte le sue linee, anche il ramo a senso unico
+    assert all(l[0][1] < l[-1][1] and l[0][1] < 47.7953 for l in r["sbg:L227"]["linee"]) and len(r["sbg:L227"]["linee"]) == 2
+    # dove cominciano e dove finiscono: Hof e Strobl, il passo del Katschberg, il confine di Bad Reichenhall
+    capi = lambda k: [tuple(round(c, 3) for c in r["sbg:" + k]["linee"][0][i]) for i in (0, -1)]
+    assert {k: capi(k) for k in ("B158", "B99 Katschberg", "L225", "L247", "L267", "B1 confine", "B96 notte")} == {"B158": [(13.203, 47.82), (13.547, 47.711)], "B99 Katschberg": [(13.64, 47.095), (13.616, 47.059)],
+        "L225": [(13.816, 47.077), (13.692, 47.091)], "L247": [(12.812, 47.290), (12.798, 47.340)], "L267": [(13.723, 47.081), (13.772, 46.977)], "B1 confine": [(12.943, 47.771), (12.942, 47.771)], "B96 notte": [(13.797, 47.134), (13.679, 47.093)]}
+    # che cosa ne esce sulla mappa: 26 t sono il peso vero, 16 il massimo ammesso dei camion, la L267 e la B1 non hanno deroghe, di notte non si chiude ma si dice, e l'app nomina chi passa
+    def fuori(k):
+        c = colloca.etichette({}, r["sbg:" + k], 0); colloca.scrivi_eccezioni(c, r["sbg:" + k]); return c
+    assert fuori("L225") == {"maxweightrating:hgv": "16", "maxweightrating:hgv:conditional": "none @ destination", "nm:except": "16 consegne,locale"} and fuori("L267") == {"maxweight": "26"}
+    assert fuori("L247") == {"maxweightrating:hgv": "3.5", "maxweightrating:hgv:conditional": "none @ destination", "nm:except": "3.5 consegne,residenti"} and fuori("B99 Katschberg") == {"hgv": "destination", "nm:except": "0 locale"}
+    assert fuori("B1 confine") == {"maxweightrating:hgv": "3.5", "nm:except": "3.5 nd"} and fuori("B96 notte") == {"hgv:conditional": "no @ (22:00-06:00)", "nm:except": "0 residenti"}
     # a Golling la B159 si divide, un senso per la piazza e uno più a ovest: il divieto sta su tutti e due
     vicino = lambda k, p: min(geo.piede(p, a, b)[0] for l in r[k]["linee"] for a, b in zip(l, l[1:])) < 5
     assert vicino("sbg:B159", (13.16635, 47.5976)) and vicino("sbg:B159", (13.16751, 47.59638)) and not vicino("sbg:B159", (13.13382, 47.64468))
+    # non prendono la rotonda di Hof, che è prima del cartello, né la strada fra il Lungau e lo svincolo dell'A10 (la rotonda B99/B96 e quello che c'è prima)
+    assert not vicino("sbg:B158", (13.20183, 47.81956)) and not vicino("sbg:B99 Katschberg", (13.64457, 47.09712)) and not vicino("sbg:B99 Katschberg", (13.64068, 47.09522))
     # «B320: solo chi parte e arriva fuori dall'Austria»: un cartello comune farebbe girare largo anche chi va da Liezen a Radstadt
     assert colloca.etichette({}, r["sbg:B320 est"], 0) == {} and colloca.etichette({}, r["sbg:B159"], 0) == {"maxweightrating:hgv": "3.5", "maxweightrating:hgv:conditional": "none @ destination"}
     v = via(1, [(0, (13, 47)), (1, (13.01, 47))], ref="B320"); colloca.segna_zona(v, 0, r["sbg:B320 est"], 0); assert colloca.etichetta_zone(v.tag, v.zone[0]) == "0 3.5 ZQ:AT"
-    # senza i confini delle zone la B320 non si può scrivere, le altre sì
+    # senza i confini delle zone la B320, la B158 e la L227 non si possono scrivere, le altre sì
     vera = raccogli.at_zone; raccogli.at_zone = lambda: {"testi": {}, "inizi": {}, "zone": {}, "_fonti": []}
     try: buone, scarti = raccogli.austria_sbg()
     finally: raccogli.at_zone = vera
-    assert [x["strada"] for x in buone] == ["L102", "L242", "B159"] and len(scarti) == 2
+    assert [x["strada"] for x in buone] == ["L102", "L242", "B159", "B99", "L225", "L247", "L267", "B1", "B96"] and len(scarti) == 4
 
 
 def prova_due_limiti():
@@ -893,17 +915,22 @@ def prova_giro_zone():
     q = tempfile.mkdtemp(); mappa, punti, fuori, elenco, rap = (os.path.join(q, n) for n in ("m.osm.pbf", "p.osm.pbf", "f.osm.pbf", "d.json", "r.tsv"))
     N = lambda i, lon, lat: osmium.osm.mutable.Node(id=i, location=(lon, lat), version=1)
     with osmium.SimpleWriter(mappa) as w, osmium.SimpleWriter(punti) as p:
-        for s in range(3):
+        for s in range(5):
             for i in range(21): w.add_node(N(100 * s + 1 + i, 12.5 + s / 10, 47.2 + i * 100 * M))
-            w.add_way(osmium.osm.mutable.Way(id=s + 1, nodes=list(range(100 * s + 1, 100 * s + 22)), tags={"highway": "primary", "ref": f"B{s + 1}"}, version=1))
+            w.add_way(osmium.osm.mutable.Way(id=s + 1, nodes=list(range(100 * s + 1, 100 * s + 22)), tags={"highway": "primary", "ref": f"B{s + 1}", **({"maxweightrating:hgv": "7.5"} if s == 4 else {})}, version=1))
         p.add_node(N(999, 12.5, 47.2))
     dati = raccogli.at_zone(); D = lambda s, zona: {"id": f"x:{s}", "fonte": "x", "strada": f"B{s + 1}", "verso": 0, "tipo": "massa", "t": 7.5, "eccetto": "destinazione", "gruppo": "a", "zona": zona,
                                                  "linee": [[[12.5 + s / 10, 47.2], [12.5 + s / 10, 47.2 + 2000 * M]]]}
     zone = [{"Z": ["AT", "DE-09172"], "Q": ["AT", "DE-09172"]}, {"Z": ["AT-506"]}, None]
-    json.dump({"divieti": [D(s, z) for s, z in enumerate(zone)], "zone": {"_fonti": dati["_fonti"], **dati["zone"]}}, open(elenco, "w"))
+    # la quarta vieta solo chi è fuori dalla zona (B158): il limite e chi passa li dice `nm:except`, perché il peso non è scritto. La quinta è vietata anche di
+    # notte, senza deroga: il divieto a ore sta a parte e non toglie al 7,5 t della mappa la deroga dell'ordinanza (B96 da Tamsweg a St. Michael)
+    altri = [{**D(3, {"Z": ["AT"], "Q": ["AT"]}), "t": 3.5, "solo_camion": True, "solo_zona": True}, D(4, None), {**D(4, None), "id": "x:notte", "tipo": "camion", "t": None, "eccetto": None, "orari": "22:00-06:00", "chi": ["residenti"]}]
+    json.dump({"divieti": [D(s, z) for s, z in enumerate(zone)] + altri, "zone": {"_fonti": dati["_fonti"], **dati["zone"]}}, open(elenco, "w"))
     colloca.principale(mappa, punti, elenco, fuori, rap)
     scritte = {o.id: o.tags.get("nm:zone") for o in osmium.FileProcessor(fuori) if o.is_way()}
-    assert scritte == {1: "0 7.5 ZQ:AT,DE-09172", 2: "0 7.5 Z:AT-506", 3: None}, scritte
+    assert scritte == {1: "0 7.5 ZQ:AT,DE-09172", 2: "0 7.5 Z:AT-506", 3: None, 4: "0 3.5 ZQ:AT", 5: None}, scritte
+    t = {o.id: {k.k: k.v for k in o.tags if k.k not in ("highway", "ref", "nm:zone")} for o in osmium.FileProcessor(fuori) if o.is_way()}
+    assert t[4] == {"nm:except": "3.5 locale"} and t[5] == {"maxweightrating:hgv": "7.5", "maxweightrating:hgv:conditional": "none @ destination", "hgv:conditional": "no @ (22:00-06:00)", "nm:except": "7.5 locale|0 residenti"}, t
     f = json.load(open(os.path.join(q, "zone-camion.json"), encoding="utf8"))
     assert {k for k in f if not k.startswith("_")} == {"AT", "AT-506", "DE-09172"} and f["AT"]["nome"] and all(f[k]["poligoni"] for k in f if not k.startswith("_")), list(f)
     # una zona senza confine si dice, ma i divieti si mettono lo stesso

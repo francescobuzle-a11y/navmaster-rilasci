@@ -25,7 +25,7 @@ MINORI = {"service", "track", "living_street"}
 LARGO_STESSA = 40.0     # l'altra carreggiata della stessa strada
 LARGO_GEMELLA = 100.0   # i due sensi unici di una strada nei paesi, sulle due rive di un fiume (DN14 a Sibiu)
 BUCO_M = 200                # metri senza deroga fra due pezzi che l'hanno: è la stessa strada con lo stesso cartello
-CODA_M = 40                 # e in fondo, dove il divieto della mappa comincia un po' prima di quello ufficiale
+CODA_M = 60                 # e in fondo, dove il divieto della mappa comincia un po' prima di quello ufficiale (53 m sulla L247 a Thumersbach)
 SEGUE_M = 100               # metri lungo una strada senza numero che bastano per dire che il divieto è anche suo
 PASSO_M = 300.0         # ogni quanto si guarda se l'altra carreggiata è già unita alla prima
 GIRO_M = 3000.0         # più corto di così non è un andata e ritorno: le carreggiate si toccano lì vicino, o è un tornante
@@ -659,14 +659,18 @@ def cuci(vie, sciolti, duri, buco=BUCO_M, fondo=CODA_M):
     for (inizio, via), da in tocca.items():                       # via 1: da qui si va avanti; -1: a questo nodo si arriva
         v0, _, r = da[0]
         pezzo, capi, coda = {}, {inizio}, [inizio]
+        # il senso in cui si va nei pezzi già presi, a ogni nodo: dove le carreggiate si uniscono non si torna indietro sull'altra (B16 a Klingenbach)
+        rotta = lambda v, i, s: (v.punti[i], v.punti[i + 1])[::s]; arriva = {inizio: [rotta(v, i, 1 if (v.nodi[i + 1] == inizio) == (via == 1) else -1) for v, i, _ in da]}
+        inverte = lambda n, v, i, s: all(angolo(*q, *rotta(v, i, s)) < -.8 for q in arriva[n])
         while coda and sum(x[3] for x in pezzo.values()) <= buco:
             n = coda.pop()
             for v, i in nodi.get(n, ()):
                 s = via if v.nodi[i] == n else -via; k = (v.id, i, s)
-                if k in pezzo or (v.id, i, -s) in pezzo or k in visti or k in fatti or n == inizio and not altro((n, via), v, i) or s not in sensi(v) or not chi(v) & chi(v0) or not sciolto(v.tag, r, s): continue
+                if k in pezzo or (v.id, i, -s) in pezzo or k in visti or k in fatti or n == inizio and not altro((n, via), v, i) or s not in sensi(v) or not chi(v) & chi(v0) or not sciolto(v.tag, r, s) or inverte(n, v, i, s): continue
                 pezzo[k] = (v, i, s, geo.metri(v.punti[i], v.punti[i + 1])); m = v.nodi[i + 1] if v.nodi[i] == n else v.nodi[i]
                 if altro((m, -via), v, i): capi.add(m)
                 elif m not in coda: coda.append(m)
+                arriva.setdefault(m, []).append(rotta(v, i, s))
         lungo = sum(x[3] for x in pezzo.values())
         if not pezzo or any(k in duri for k in pezzo) or lungo > (buco if len(capi) > 1 else fondo): continue
         visti |= set(pezzo)
@@ -1035,7 +1039,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             c = corsie(r, v, i, confini); q = {**r, "_verifica": True} if c == "via" else {**r, "eccetto": "non detto"} if c else r
             if c: r["_corsie"] = c
             pezzi.setdefault((v.id, i), (v, []))[1].append((q, verso)); suoi.append((v, i, verso, l, not r.get("_verifica") and k in ("uguale", "altro") and not c))
-            if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica"): duri |= {(v.id, i, s) for s in sensi(v, verso)}
+            if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica") and not r.get("orari"): duri |= {(v.id, i, s) for s in sensi(v, verso)}
             if sciolto(v.tag, q, verso): sciolti.append((v, i, q, verso))
             segna_zona(v, i, q, verso)
         r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
@@ -1055,7 +1059,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             e = r["_n"] in nuove[v.id, i]
             if e: nuovo += l
             # anche dove il divieto c'era già: la mappa di solito non dice chi passa lo stesso
-            if e or detto: scrivi_eccezioni(v.coperti.setdefault(i, {}), r, 0 if vecchio else verso)
+            if e or detto or r.get("solo_zona"): scrivi_eccezioni(v.coperti.setdefault(i, {}), r, 0 if vecchio else verso)
         esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
         if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r.get("_corsie") == "via" or r["tipo"] in cartelli.DURI and r["eccetto"]): esito = "da verificare"
         righe.append((r, esito, m_tot, nuovo, max(det, key=det.get) if det else "", (r["linee"][0][0], r["linee"][-1][-1])))

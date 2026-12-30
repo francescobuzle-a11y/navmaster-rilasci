@@ -231,12 +231,13 @@ def austria_gip(alta):
 
 
 def austria_sbg():
-    """I divieti che il GIP non ha ancora, scritti a mano in sbg.py dalle ordinanze del Land Salisburgo (at-sbg.json). `solo_zona` (B320): senza i confini
+    """I divieti che il GIP non ha ancora, scritti a mano in sbg.py dalle ordinanze del Land Salisburgo (at-sbg.json). `solo_zona` (B320, B158, L227): senza i confini
     delle zone non si può dire chi è vietato, e la riga non vale."""
     q = os.path.join(os.path.dirname(os.path.abspath(__file__)), "at-sbg.json")
     if not os.path.exists(q): raise Illeggibile("manca at-sbg.json")
     zz = at_zone()
-    righe = [riga("sbg", r["id"], strada=r["strada"], km=r["km"], t=r["t"], linee=r["linee"], eccetto="destinazione", solo_camion=True, solo_zona=r.get("solo_zona"),
+    righe = [riga("sbg", r["id"], strada=r["strada"], km=r["km"], t=r["t"], linee=r["linee"], verso=r.get("verso", 0), tipo="massa" if r["t"] else "camion",
+                  eccetto=r.get("eccetto", "destinazione"), solo_camion=bool(r["t"]) and not r.get("massa"), solo_zona=r.get("solo_zona"), orari=r.get("orari"), chi=r.get("chi"),
                   testo=f"{r['ordinanza']}. {r['testo']}", **con_zona(zz, r["testo"])) for r in json.load(open(q, encoding="utf8"))["divieti"]]
     return [r for r in righe if r.get("zona") or not r.get("solo_zona")], [r["testo"] for r in righe if r.get("solo_zona") and not r.get("zona")]
 
