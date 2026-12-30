@@ -347,6 +347,13 @@ def prova_eccezioni():
     c = {}; f = lambda **k: colloca.scrivi_eccezioni(c, {"tipo": "massa", "t": 7.5, "testo": "", "eccetto": "destinazione", **k})
     f(testo="eccetto carico e scarico"); f(testo="eccetto residenti"); f(t=3.5, tipo="camion", eccetto="non detto"); f(tipo="altezza"); f(t=26, eccetto=None)
     assert c == {"nm:except": "7.5 carico|0 nd"}, c
+    # un divieto di un senso solo dice le sue eccezioni solo lì, e non ripete quella che vale già nei due sensi
+    g = lambda verso, **k: colloca.scrivi_eccezioni(c, {"tipo": "massa", "t": 7.5, "testo": "", "eccetto": "destinazione", **k}, verso)
+    g(1, testo="eccetto residenti"); g(1, t=18, testo="eccetto residenti"); g(-1, t=18, testo="eccetto consegne"); g(-1, t=18, testo="eccetto residenti")
+    assert c == {"nm:except": "7.5 carico|0 nd", "nm:except:forward": "18 residenti", "nm:except:backward": "18 consegne"}, c
+    colloca.ripiega_eccezioni(c); assert c == {"nm:except": "7.5 carico|0 nd", "nm:except:forward": "18 residenti", "nm:except:backward": "18 consegne"}, c
+    c = {"nm:except:forward": "7.5 locale|18 residenti", "nm:except:backward": "7.5 locale"}; colloca.ripiega_eccezioni(c); assert c == {"nm:except": "7.5 locale", "nm:except:forward": "18 residenti"}, c
+    c = {"hgv": "no"}; colloca.ripiega_eccezioni(c); assert c == {"hgv": "no"}
 
 
 def prova_rammenda():

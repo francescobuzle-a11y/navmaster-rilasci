@@ -518,13 +518,23 @@ def eccezioni(r):
     return out
 
 
-def scrivi_eccezioni(c, r):
-    """In `nm:except` del pezzo c: una voce per limite («7.5 carico,residenti|0 nd»; 0 = divieto senza peso), la prima fonte vince."""
+def scrivi_eccezioni(c, r, verso=0):
+    """In `nm:except` del pezzo c: una voce per limite («7.5 carico,residenti|0 nd»; 0 = divieto senza peso), la prima fonte vince. Di un divieto di un senso
+    solo la voce sta in `nm:except:forward` o `:backward`: nell'altro senso la scheda non deve dirla. L'app guarda prima il suo senso, poi quella dei due."""
     e = eccezioni(r)
     if not e or r["tipo"] not in ("massa", "camion"): return
     t = f"{r.get('t') or 0:g}" if r["tipo"] == "massa" or (r.get("t") or 0) > 3.5 else "0"
-    v = [x for x in c.get("nm:except", "").split("|") if x]
-    if t not in (x.split()[0] for x in v): c["nm:except"] = "|".join(v + [f"{t} {','.join(e)}"])
+    ha = lambda k: [x for x in c.get(k, "").split("|") if x]; k = "nm:except" + LATO[verso]
+    if t not in (x.split()[0] for y in {k, "nm:except"} for x in ha(y)): c[k] = "|".join(ha(k) + [f"{t} {','.join(e)}"])
+
+
+def ripiega_eccezioni(c):
+    """Le voci uguali nei due sensi tornano in `nm:except`: Salisburgo scrive ogni senso in una riga sua, e le app di prima leggono solo quella chiave."""
+    voci = {k: [x for x in c.get("nm:except" + s, "").split("|") if x] for k, s in LATO.items()}
+    for x in [x for x in voci[1] if x in voci[-1]]: voci[1].remove(x); voci[-1].remove(x); voci[0].append(x)
+    for k, s in LATO.items():
+        if voci[k]: c["nm:except" + s] = "|".join(voci[k])
+        else: c.pop("nm:except" + s, None)
 
 
 def segna_zona(v, i, r, verso):
@@ -809,7 +819,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             if vecchio and verso: e = di_prima(e)
             if e: v.coperti.setdefault(i, {}).update(e); nuovo += l
             # anche dove il divieto c'era già: la mappa di solito non dice chi passa lo stesso
-            if e or not r.get("_verifica") and quale(v.tag, r) in ("uguale", "altro") and not c: scrivi_eccezioni(v.coperti.setdefault(i, {}), r)
+            if e or not r.get("_verifica") and quale(v.tag, r) in ("uguale", "altro") and not c: scrivi_eccezioni(v.coperti.setdefault(i, {}), r, 0 if vecchio else verso)
             if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica"): duri.add((v.id, i))
             if d := sciolto(v.tag, q, verso): sciolti.append((v, i, d, q, verso))
             segna_zona(v, i, q, verso)
@@ -827,6 +837,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
     if m: print(f"deroga per chi consegna aggiunta a limiti che la mappa aveva già: {m / 1000:.0f} km")
     m = 0.0; usate = set()
     for v in vie:
+        for c in v.coperti.values(): ripiega_eccezioni(c)
         for i, voci in v.zone.items():
             if e := etichetta_zone({**v.tag, **v.coperti.get(i, {})} if "hgv" in v.coperti.get(i, {}) else v.tag, voci): v.coperti.setdefault(i, {})["nm:zone"] = e; usate |= codici_zone(e); m += geo.metri(v.punti[i], v.punti[i + 1])
     if usate: print(f"deroga che vale solo per una zona: {m / 1000:.0f} km, {len(usate)} zone")
