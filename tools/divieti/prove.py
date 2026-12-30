@@ -350,16 +350,21 @@ def prova_zone():
     assert e({}, z(1, 7.5, {"Z": ["AT-1"]}), z(1, 7.5, {"Q": ["AT-2"]})) == "1 7.5 Z:AT-1/Q:AT-2"
     assert e({}, z(1, 7.5, {"Z": ["AT-1"]}), z(1, 7.5, {"Z": ["AT-2"]}, "b")) == "1 7.5 Z:AT-1|1 7.5 Z:AT-2"                  # due divieti diversi: non si sommano
     due = z(1, 7.5, zell), z(-1, 7.5, zell)
-    assert e({"maxweightrating:hgv": "7.5"}, *due) == e({}, *due) == "-1 7.5 ZQ:AT-506|1 7.5 ZQ:AT-506"                        # il limite della mappa è questo
-    assert e({"maxweight": "12"}, *due) == "-1 7.5 ZQ:AT-506|0 12 -|1 7.5 ZQ:AT-506"                                          # questo è un altro: un ponte
+    assert e({"maxweightrating:hgv": "7.5"}, *due) == e({}, *due) == "0 7.5 ZQ:AT-506"                        # il limite della mappa è questo
+    assert e({"maxweight": "12"}, *due) == "0 12 -|0 7.5 ZQ:AT-506"                                          # questo è un altro: un ponte
     assert e({"maxweight": "7.5"}, due[0]) == "-1 7.5 -|1 7.5 ZQ:AT-506" and e({"hgv": "no"}, due[0]) == "-1 0 -|1 7.5 ZQ:AT-506"
     assert e({"hgv": "destination"}, *due) == e({}, *due) and e({"maxweight:backward": "3.5"}, *due).startswith("-1 3.5 -|")
+    # la stessa deroga in righe di versi diversi: B171 a Wörgl, chi parte in una riga da due sensi, chi arriva in due da uno (29/12/2026)
+    q, a = {"Q": ["AT-70530"]}, {"Z": ["AT-70530"]}
+    assert e({}, z(0, 7.5, q), z(1, 7.5, a), z(-1, 7.5, a)) == e({}, z(1, 7.5, a), z(-1, 7.5, a), z(1, 7.5, q), z(-1, 7.5, q), z(0, 7.5, q)) == "0 7.5 ZQ:AT-70530"
+    assert e({}, z(0, 7.5, q), z(1, 7.5, a)) == "-1 7.5 Q:AT-70530|1 7.5 ZQ:AT-70530"
+    assert e({}, z(0, 7.5, q), z(1, 7.5, a, "b")) == "0 7.5 Q:AT-70530|1 7.5 Z:AT-70530"
     v = via(1, [(0, (13, 47)), (1, (13.01, 47))], ref="B108"); r = {"tipo": "massa", "t": 7.5, "eccetto": "destinazione", "zona": zell, "gruppo": "a"}
     for q in (r, {**r, "orari": "22:00-05:00"}, {**r, "_verifica": True}, {**r, "tipo": "altezza"}, {**r, "eccetto": "non detto"}): colloca.segna_zona(v, 0, q, 1)
     assert v.zone == {0: [(1, 7.5, "a", zell), (1, 7.5, "", None)]}                                                           # solo i divieti di peso; senza deroga certa, senza zona
 
     dati = raccogli.at_zone(); f = lambda t: zone.zona(dati, t); usate = {c for d in ("testi", "inizi") for x in dati[d].values() for y in x.values() for c in y}
-    assert usate == set(dati["zone"]) and all(re.fullmatch(r"AT(-\d(\d\d(\d\d)?)?)?|DE-09\d{3}(\d{3})?", c) for c in usate)
+    assert usate == set(dati["zone"]) | {zone.RESTO} and all(re.fullmatch(r"AT(-\d(\d\d(\d\d)?)?)?|DE-09\d{3}(\d{3})?", c) for c in usate - {zone.RESTO})
     assert all(a[0] == a[-1] and len(a) > 3 for x in dati["zone"].values() for p in x["poligoni"] for a in p)
     def dentro(c, x, y):
         n = False
@@ -377,7 +382,14 @@ def prova_zone():
                           ("SL - B1 ausgenommen Ziel- und Quellverkehr: Land", {"Simbach"}), ("SL - B147", {"Simbach"}), ("SL - B156", {"Simbach"}), ("SL - L101", {"Simbach"})):
         x, = [x for t, x in dati["testi"].items() if t.startswith(inizio)]
         assert x["Z"] == x["Q"] and {n for n, p in posti.items() if any(dentro(c, *p) for c in x["Z"])} == passa, inizio
-    assert f("KB LKW Ausnahme Bezirke Kitzbühel und div. Gemeinden in Kufstein Zielverkehr") == {"Z": ["AT-704"]}
+    assert f("KB LKW Ausnahme Bezirke Kitzbühel und div. Gemeinden in Kufstein Zielverkehr") == {"Z": ["?", "AT-704"]}
+    # dove il testo ne esenta altre che non abbiamo c'è scritto: il motore non può dire che gli altri sono di transito per certo
+    for d, T in (("testi", zone.GIP | zone.SALISBURGO), ("inizi", zone.OOE)):
+        for t, (_, x) in T.items(): assert all(("?" in c) == (zone.RESTO in x) for c in dati[d][zone.spazi(t)].values()), t
+    resto = {t for d in ("testi", "inizi") for t, x in dati[d].items() if any("?" in c for c in x.values())}
+    assert all(t in resto for t in [*dati["testi"], *dati["inizi"]] if re.search(r"\bdiv\b|\.\.\.|,$|Sopron|Pellendorf|Irnding|Bezirk Bruck,|Gem\. Berg|B159: |Schärding", t)) and len(resto) == 13, len(resto)
+    assert {zone.gruppo(t) for t in zone.GIP if "Wattens" in t} == {"il wattens"}
+    assert colloca.codici_zone("0 7.5 Z:?,AT-704/Q:AT-5") == {"AT-704", "AT-5"}
     b156 = f("B156_1" + zone.DURCH); assert {"AT-404", "AT-5"} < set(b156["Z"]) and len(b156["Q"]) == 10 and "AT-412" not in b156["Z"]          # l'ordinanza di Braunau
     # quello che restringe o non nomina non dà zone
     for t in ("KB LKW Ausnahme div. Bezirke Zielverkehr", "BL LKW Ausnahme südlich B10 Zielverkehr", "MD LKW Ausnahme Guntramsdorf", "JO - B159 ausgenommen Ziel- und Quellverkehr: Gemeinde: Werfen (Ortsteile: Sulzau, Tenneck, Imlau, Werfen)",
@@ -390,7 +402,7 @@ def prova_sbg():
     r = {x["id"]: x for x in raccogli.austria_sbg()[0]}; zone_ = raccogli.at_zone()["zone"]
     assert {k: (x["t"], x["verso"], x["zona"]["Z"] == x["zona"]["Q"], x.get("solo_zona")) for k, x in r.items()} == {"sbg:L102": (7.5, 0, True, None), "sbg:L242": (7.5, 0, True, None), "sbg:B159": (3.5, 0, True, None),
                                                                                        "sbg:B320 ovest": (3.5, 0, True, True), "sbg:B320 est": (3.5, 0, True, True)}
-    assert r["sbg:B159"]["zona"]["Z"] == ["AT-50204", "AT-50207", "AT-50211"] and r["sbg:B320 est"]["zona"]["Z"] == ["AT"] and all(c in zone_ for x in r.values() for c in x["zona"]["Z"])
+    assert r["sbg:B159"]["zona"]["Z"] == ["?", "AT-50204", "AT-50207", "AT-50211"] and r["sbg:B320 est"]["zona"]["Z"] == ["AT"] and all(c in zone_ or c == zone.RESTO for x in r.values() for c in x["zona"]["Z"])
     assert {"AT-5", "AT-404", "AT-412", "AT-417"} < set(r["sbg:L102"]["zona"]["Z"]) and sum(c.startswith("DE-") for c in r["sbg:L102"]["zona"]["Z"]) == 8 and r["sbg:L102"]["zona"] == r["sbg:L242"]["zona"]
     for x in r.values(): assert abs(geo.lunga(x["linee"][0]) / 1000 - x["km"][1] + x["km"][0]) < .2, x["id"]
     # a Golling la B159 si divide, un senso per la piazza e uno più a ovest: il divieto sta su tutti e due

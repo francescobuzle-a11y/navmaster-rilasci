@@ -6,6 +6,8 @@ at-zone.json.gz, che raccogli.py legge: per ogni testo le zone, e di ogni zona u
 I testi sono pochi e scritti a mano: la tabella è scritta a mano anche lei, e si ferma se un testo o un nome non corrisponde. Prudenza, prima di tutto:
 una zona che manca fa allungare la strada, una di troppo manda un camion dove non può. Quindi solo le zone nominate per intero; niente se il testo le
 restringe («südlich der B10», «Ortsteile», «entlang», a ore), se non dice se vale per chi arriva o per chi parte, o se non le nomina («div. Gemeinden»).
+Se accanto alle zone nominate ne resta fuori qualcuna, alla voce si aggiunge RESTO, un codice senza confine: chi è nelle zone nominate passa, ma di tutti
+gli altri il motore non può dire che sono di transito per certo (il ×100 dava 200 km di giro a chi scarica a Gröbming, 29/12/2026).
 I testi che non sono qui non hanno zona, anche quelli nuovi."""
 import csv, gzip, io, json, os, re, sys, zipfile
 
@@ -15,6 +17,7 @@ CUCITO = 0.00015        # i confini di due comuni vicini sono arrotondati a 4 de
 
 L, B, G, K, D = "Land:", "Bezirk:", "Gemeinde:", "Landkreis:", "GemeindeBY:"
 SBG, AUT = L + "Salzburg", "Paese:Österreich"
+RESTO = "?"             # il testo ne esenta altre che qui non ci sono
 g = lambda s: [G + x.strip() for x in s.split(",")]
 b = lambda s: [B + x.strip() for x in s.split(",")]
 BGL = [K + "Berchtesgadener Land", K + "Traunstein"]
@@ -28,9 +31,9 @@ DURCH = " LKW-Durchfahrtverbot für Lastkraftfahrzeuge wenn das höchst zulässi
 GIP = {
     # Burgenland
     "BL LKW Ausnahme Gemeinde Bruck an der Leitha, Bruckneudorf und Höflein Zielverkehr": ("Z", g("Bruck an der Leitha, Bruckneudorf, Höflein")),
-    "EU LKW Ausnahme Freistadt Eisenstadt, Freistadt Rust, Bezirk Eisenstadt-Umgebung und Mattersburg sowie den Kreis Sopron Zielverkehr": ("Z", b("Eisenstadt(Stadt), Rust(Stadt), Eisenstadt-Umgebung, Mattersburg")),      # Sopron è in Ungheria: resta fuori
+    "EU LKW Ausnahme Freistadt Eisenstadt, Freistadt Rust, Bezirk Eisenstadt-Umgebung und Mattersburg sowie den Kreis Sopron Zielverkehr": ("Z", b("Eisenstadt(Stadt), Rust(Stadt), Eisenstadt-Umgebung, Mattersburg") + [RESTO]),      # Sopron è in Ungheria
     "JE LKW Ausnahme Gemeinde A8385 Neuhaus am Klausenbach, A8385 Mühlgraben, A8384 Minihof-Liebau, A8383 Sankt Martin an der Raab Zielverkehr": ("Z", g("Neuhaus am Klausenbach, Mühlgraben, Minihof-Liebau, Sankt Martin an der Raab")),
-    "MA LKW Ausnahme Gemeinde Mattersburg, Zagersdorf ...  Zielverkehr": ("Z", g("Mattersburg, Zagersdorf")),
+    "MA LKW Ausnahme Gemeinde Mattersburg, Zagersdorf ...  Zielverkehr": ("Z", g("Mattersburg, Zagersdorf") + [RESTO]),
     "ND LKW Ausnahme Bezirk Neusiedl am See Zielverkehr": ("Z", b("Neusiedl am See")),
     "ND LKW Ausnahme Bezirk Neusiedl,Eisenstadt-U,Mattersb,Oberpullend,Oberwart,Eisenst,Rust Zielverkehr": ("Z", b("Neusiedl am See, Eisenstadt-Umgebung, Mattersburg, Oberpullendorf, Oberwart, Eisenstadt(Stadt), Rust(Stadt)")),
     "ND LKW Ausnahme Gemeinde Bruck an der Leitha und Bruckneudorf  Zielverkehr": ("Z", g("Bruck an der Leitha, Bruckneudorf")),
@@ -46,10 +49,10 @@ GIP = {
     "B147_1" + DURCH: ("ZQ", [SBG] + b("Braunau, Ried, Vöcklabruck") + INN),
     "L505_1" + DURCH: ("ZQ", [SBG] + b("Braunau, Ried, Vöcklabruck") + INN),
     # Bassa Austria
-    "BL Ausnahme Pellendorf,Lanzendorf Zielverkehr": ("Z", g("Lanzendorf")),                       # Pellendorf è una frazione di Himberg
+    "BL Ausnahme Pellendorf,Lanzendorf Zielverkehr": ("Z", g("Lanzendorf") + [RESTO]),             # Pellendorf è una frazione di Himberg
     "BL LKW Ausnahme Bezirk Neusiedl am See Zielverkehr": ("Z", b("Neusiedl am See")),
     "BL LKW Ausnahme Bruck an der Leitha, Bruckneudorf und Höflein Zielverkehr": ("Z", g("Bruck an der Leitha, Bruckneudorf, Höflein")),
-    "BL LKW Ausnahme Gem. Berg sowie Quellverkehr aus den Gem Hainburg u. Wolfsthal": ("Q", g("Hainburg a.d. Donau, Wolfsthal")),          # di Berg non dice se arrivo o partenza
+    "BL LKW Ausnahme Gem. Berg sowie Quellverkehr aus den Gem Hainburg u. Wolfsthal": ("Q", g("Hainburg a.d. Donau, Wolfsthal") + [RESTO]),          # di Berg non dice se arrivo o partenza
     "BL LKW Ausnahme Schwechat Zielverkehr": ("Z", g("Schwechat")),
     "BN - LKW AusnahmeQuellverkehr Münchendorf": ("Q", g("Münchendorf")),
     "BN LKW Ausnahme Zielverkehr Alland, Baden und Heiligenkreuz": ("Z", g("Alland, Baden, Heiligenkreuz")),
@@ -73,8 +76,8 @@ GIP = {
     "KB-Sankt Johann in Tirol, Fieberbrunn, Hochfilzen, Leogang_LKW Ausnahme Zielverkehr": ("Z", g("St. Johann in Tirol, Fieberbrunn, Hochfilzen, Leogang")),
     "KU-Wildschönau_LKW Ausnahme Quellverkehr": ("Q", g("Wildschönau")),
     "KU-Wildschönau_LKW Ausnahme Zielverkehr": ("Z", g("Wildschönau")),
-    "KB LKW Ausnahme Bezirke Kitzbühel und div. Gemeinden in Kufstein Quellverkehr": ("Q", b("Kitzbühel")),
-    "KB LKW Ausnahme Bezirke Kitzbühel und div. Gemeinden in Kufstein Zielverkehr": ("Z", b("Kitzbühel")),
+    "KB LKW Ausnahme Bezirke Kitzbühel und div. Gemeinden in Kufstein Quellverkehr": ("Q", b("Kitzbühel") + [RESTO]),
+    "KB LKW Ausnahme Bezirke Kitzbühel und div. Gemeinden in Kufstein Zielverkehr": ("Z", b("Kitzbühel") + [RESTO]),
     "KU LKW Ausnahme Gemeinde Bad Häring und Kirchbichl Quellgebiet": ("Q", g("Bad Häring, Kirchbichl")),
     "KU LKW Ausnahme Gemeinde Bad Häring und Kirchbichl Zielgebiet": ("Z", g("Bad Häring, Kirchbichl")),
     "KU LKW Ausnahme Gemeinde Kufstein Quellgebiet": ("Q", g("Kufstein")),
@@ -109,29 +112,29 @@ GIP = {
     "ZE - B178 ausgenommen Ziel- und Quellverkehr: Bez: Zell/See, Kitzbühel, Kufstein, Lienz / Bayern": ("ZQ", b("Zell am See, Kitzbühel, Kufstein, Lienz") + BGL),
     "ZE - B311 ausgenommen Ziel- und Quellverkehr:  Bez: Zell/See  / Bayern: Berchtesgadener Land, Traunstein": ("ZQ", [AUT] + BGL),
     "ZE - Felbertauernstraße ausgenommen Ziel- und Quellverkehr: Bez: Zell/See  / Bayern: Berchtesgaden, Traunstein": ("ZQ", [AUT] + BGL),
-    # Stiria. Il distretto Bruck an der Mur è finito dentro Bruck-Mürzzuschlag, che è più grande: resta fuori
-    "BM LKW Ausnahme Bezirk Bruck, Scheibbs, Lilienfeld  Zielverkehr": ("Z", b("Scheibbs, Lilienfeld")),
+    # Stiria. Il distretto Bruck an der Mur è finito dentro Bruck-Mürzzuschlag, che è più grande
+    "BM LKW Ausnahme Bezirk Bruck, Scheibbs, Lilienfeld  Zielverkehr": ("Z", b("Scheibbs, Lilienfeld") + [RESTO]),
     "HF LKW Ausnahme Bezirk Hartberg, Fürstenfeld, Weiz Zielverkehr": ("Z", b("Hartberg-Fürstenfeld, Weiz")),
     "HF LKW Ausnahme Bezirk Hartberg-Fürstenfeld und Weiz Zielverkehr": ("Z", b("Hartberg-Fürstenfeld, Weiz")),
-    "LI LKW Ausnahme Gemeinde Aigen, Irnding ,Lassing  Zielverkehr": ("Z", g("Aigen im Ennstal, Lassing")),        # Irdning è diventata più grande nel 2015
+    "LI LKW Ausnahme Gemeinde Aigen, Irnding ,Lassing  Zielverkehr": ("Z", g("Aigen im Ennstal, Lassing") + [RESTO]),        # Irdning è diventata più grande nel 2015
     "LI LKW Ausnahme Gemeinden Liezen,Spital,Windischgarsten,Rosenau Zielverkehr": ("Z", g("Liezen, Spital am Pyhrn, Windischgarsten, Rosenau am Hengstpaß")),
-    "LI LKW Ausnahme div. Gemeinden. Bezirk St. Johann Zielverkehr": ("Z", b("St. Johann im Pongau")),
+    "LI LKW Ausnahme div. Gemeinden. Bezirk St. Johann Zielverkehr": ("Z", b("St. Johann im Pongau") + [RESTO]),
     "MU LKW Ausnahme Bezirk Murau und St Veit an der Glan Zielverkehr": ("Z", b("Murau, Sankt Veit an der Glan")),
 }
 # i divieti che al GIP mancano, dall'elenco del Land Salisburgo (at-sbg.json): il testo è scritto in sbg.py
 SALISBURGO = {
     "L102: ausgenommen Ziel- und Quellverkehr Land Salzburg, Bezirke Braunau, Vöcklabruck, Ried, acht bayerische Gemeinden": ("ZQ", [SBG] + b("Braunau, Vöcklabruck, Ried") + INN),
     "L242: ausgenommen Ziel- und Quellverkehr Land Salzburg, Bezirke Braunau, Vöcklabruck, Ried, acht bayerische Gemeinden": ("ZQ", [SBG] + b("Braunau, Vöcklabruck, Ried") + INN),
-    # anche le frazioni Voregg e Moosegg di Scheffau, che non è tutta esentata: resta fuori
-    "B159: ausgenommen Ziel- und Quellverkehr Kuchl, Golling, St. Koloman": ("ZQ", g("Kuchl, Golling an der Salzach, St. Koloman")),
+    # anche le frazioni Voregg e Moosegg di Scheffau, che non è tutta esentata
+    "B159: ausgenommen Ziel- und Quellverkehr Kuchl, Golling, St. Koloman": ("ZQ", g("Kuchl, Golling an der Salzach, St. Koloman") + [RESTO]),
     "B320: gilt für Fahrten mit Quelle und Ziel außerhalb des Bundesgebietes": ("ZQ", [AUT]),
 }
 # colonna Ausnahmenl dell'elenco dell'Alta Austria (tagliata a 254 caratteri): come comincia
 OOE = {
-    "1)Fahrten im Ziel- und Quellverkehr in folgenden Gemeinden: a)Oberösterreich: Bad Goisern, Bad Ischl, Ebensee, Gosau, Hallstatt, Obertraun, St. Wolfgang, Steinbach a. A., Traunkirchen b)Salzburg: Abtenau, Annaberg-Lungötz, St.Gilgen, Strobl, Rußbach,": ("ZQ", g(SOLE)),
-    "1)Fahrten im Ziel- und Quellverkehr in folgenden Gemeinden: a)Oberösterreich: Bad Goisern, Bad Ischl, Ebensee, Gosau, Hallstatt, Obertraun, St. Wolfgang, Steinbach a. A., Traunkirchen b)Salzburg: Abtenau, Annaberg, St.Gilgen, Strobl, Rußbach, Fuschl,": ("ZQ", g(SOLE + ", Fuschl am See")),
+    "1)Fahrten im Ziel- und Quellverkehr in folgenden Gemeinden: a)Oberösterreich: Bad Goisern, Bad Ischl, Ebensee, Gosau, Hallstatt, Obertraun, St. Wolfgang, Steinbach a. A., Traunkirchen b)Salzburg: Abtenau, Annaberg-Lungötz, St.Gilgen, Strobl, Rußbach,": ("ZQ", g(SOLE) + [RESTO]),
+    "1)Fahrten im Ziel- und Quellverkehr in folgenden Gemeinden: a)Oberösterreich: Bad Goisern, Bad Ischl, Ebensee, Gosau, Hallstatt, Obertraun, St. Wolfgang, Steinbach a. A., Traunkirchen b)Salzburg: Abtenau, Annaberg, St.Gilgen, Strobl, Rußbach, Fuschl,": ("ZQ", g(SOLE + ", Fuschl am See") + [RESTO]),
     "Fahrten im Ziel- oder Quellverkehr für den Bezirk Vöcklabruck, Straßwalchen, Neumarkt, Lochen und Lengau": ("ZQ", b("Vöcklabruck") + g("Straßwalchen, Neumarkt am Wallersee, Lochen am See, Lengau")),
-    "Fahrten im Ziel- u. Quellverkehr (Ziel- u. Quellgebiet ist der gesamte Sprengel der Bezirkshauptmannschaft Schärding)": ("ZQ", b("Schärding")),
+    "Fahrten im Ziel- u. Quellverkehr (Ziel- u. Quellgebiet ist der gesamte Sprengel der Bezirkshauptmannschaft Schärding)": ("ZQ", b("Schärding") + [RESTO]),
     "Ziel- und Quellverkehr der Gemeinden Meggenhofen und Offenhausen": ("ZQ", g("Meggenhofen, Offenhausen")),
 }
 
@@ -145,7 +148,8 @@ def zona(dati, testo):
 
 
 def gruppo(testo):
-    """Il testo senza dire se vale per chi arriva o per chi parte: lo stesso divieto, scritto due volte."""
+    """Il testo senza dire se vale per chi arriva o per chi parte: lo stesso divieto, scritto due volte. A Wattens anche con due grafie."""
+    if (testo or "").startswith(("IL-Wattens", "IL_Wattens")): return "il wattens"
     return re.sub(r"[\W_]+", " ", re.sub(r"ziel|quell|verkehr|gebiet", "", (testo or "").lower())).strip()
 
 
@@ -163,6 +167,7 @@ def main():
         if len(trovati) != 1: raise SystemExit(f"{cosa}: {trovati or 'non trovato'}")
         return trovati[0]
     def codice(z):
+        if z == RESTO: return z
         tipo, nome = z.split(":")
         if tipo == "Paese": return {"Österreich": "AT"}[nome]
         if tipo == "Land": return {"Salzburg": "AT-5"}[nome]
@@ -182,7 +187,7 @@ def main():
     out = {"_fonti": FONTI, "testi": {spazi(t): voce(x) for t, x in (GIP | SALISBURGO).items()}, "inizi": {spazi(t): voce(x) for t, x in OOE.items()}}
     if m := [t for t in out["testi"] if t not in testi] + [t for t in out["inizi"] if not any(x.startswith(t) for x in inizi)]: raise SystemExit("testi che non ci sono più: " + " | ".join(m))
     out["zone"] = {}
-    for c in sorted({c for d in ("testi", "inizi") for v in out[d].values() for x in v.values() for c in x}):
+    for c in sorted({c for d in ("testi", "inizi") for v in out[d].values() for x in v.values() for c in x} - {RESTO}):
         intera = forma(c); s = intera.buffer(CUCITO).buffer(-CUCITO).simplify(PASSO); s = s if isinstance(s, MultiPolygon) else MultiPolygon([s])
         if not s.is_valid or abs(s.area / intera.area - 1) > .01: raise SystemExit(f"{c}: confine rovinato dalla semplificazione")
         out["zone"][c] = {"nome": nome(c), "poligoni": [[[[round(x, 5), round(y, 5)] for x, y in a] for a in p] for p in mapping(s)["coordinates"]]}

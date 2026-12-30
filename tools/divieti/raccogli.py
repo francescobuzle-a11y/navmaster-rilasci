@@ -483,7 +483,7 @@ def main():
             # i punti di prima restano: un km non si sposta, e così col tempo se ne sanno di più
             if p == "italy": d["ancore"] = list({(x["strada"], x["km"]): x for x in (prima or {}).get("ancore", []) + d["ancore"]}.values())
         if p == "austria":
-            zz = at_zone(); servono = {c for r in d["divieti"] for x in (r.get("zona") or {}).values() for c in x}
+            zz = at_zone(); servono = {c for r in d["divieti"] for x in (r.get("zona") or {}).values() for c in x} - {zone.RESTO}
             if servono: d["zone"] = {"_fonti": zz["_fonti"], **{c: zz["zone"][c] for c in sorted(servono)}}
         json.dump(d, open(os.path.join(a.fuori, f"divieti-{p}.json"), "w", encoding="utf8"), ensure_ascii=False, separators=(",", ":"))
         if a.archivia and p in ARCHIVI: archivia(p, d, ora)

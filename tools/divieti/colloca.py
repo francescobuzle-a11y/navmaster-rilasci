@@ -17,7 +17,7 @@ import argparse, heapq, json, math, os, re, sys, unicodedata
 from datetime import date, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import cartelli, geo
+import cartelli, geo, zone
 from base import piatto
 
 STRADE = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "road", "service"}
@@ -543,13 +543,16 @@ def altri_pesi(tag):
 
 def etichetta_zone(tag, voci):
     """`nm:zone`: una voce per divieto, «<verso> <t> <deroghe>», separate da «|», e per passare devono andare bene tutte quelle che toccano il camion.
-    Deroghe: «Z:AT-506» chi arriva nella zona, «Q:…» chi ne parte, «ZQ:…» tutti e due, «/» = una o l'altra, «-» = nessuna zona certa. Esempio:
-    «1 7.5 ZQ:AT-506,DE-09172|0 3.5 -». None se nessun divieto ha una zona: il pezzo resta com'è."""
+    Deroghe: «Z:AT-506» chi arriva nella zona, «Q:…» chi ne parte, «ZQ:…» tutti e due, «/» = una o l'altra, «-» = nessuna zona certa. «?» fra le zone: il
+    testo ne esenta altre che non sappiamo (zone.RESTO). Esempio: «1 7.5 ZQ:AT-506,DE-09172|0 3.5 -». None se nessun divieto ha una zona: il pezzo resta com'è."""
     if not any(z for *_, z in voci): return None
     out = {}
-    for verso, t, g, z in voci:                      # lo stesso divieto scritto due volte, per chi arriva e per chi parte: una voce sola
-        x = out.setdefault((verso, t, g), {})
-        for k, c in (z or {}).items(): x.setdefault(k, set()).update(c)
+    for verso, t, g, z in voci:                      # lo stesso divieto scritto due volte, per chi arriva e per chi parte: una voce sola, senso per senso
+        for d in (verso,) if verso else (1, -1):     # (B171 a Wörgl: chi parte in una riga da due sensi, chi arriva in due righe da uno)
+            x = out.setdefault((d, t, g), {})
+            for k, c in (z or {}).items(): x.setdefault(k, set()).update(c)
+    for t, g in {k[1:] for k in out}:
+        if out.get((1, t, g)) == out.get((-1, t, g)): out[0, t, g] = out.pop((1, t, g)); del out[-1, t, g]
     # un limite della mappa che non è uno di questi divieti è un altro divieto, e di deroghe non ne sappiamo; lo stesso nel verso che l'elenco non dice
     noti = [(a, b) for a, b, _ in out]; altri = list(altri_pesi(tag)); chiusa = tag.get("hgv") in ("no", "destination", "delivery")
     for verso, t in altri:
@@ -565,7 +568,7 @@ def etichetta_zone(tag, voci):
 
 def codici_zone(e):
     """I codici delle zone in un `nm:zone`: anche «AT», l'Austria intera, che non ha numero (28/12/2026: il suo confine restava fuori dal file)."""
-    return set(re.findall(r"(?<=[:,])[^,/|\s]+", e))
+    return set(re.findall(r"(?<=[:,])[^,/|\s]+", e)) - {zone.RESTO}
 
 
 def tonnellate(s):
