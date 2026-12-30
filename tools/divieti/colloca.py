@@ -461,37 +461,81 @@ def sciolto(tag, r, verso=0):
     return e
 
 
+def sensi(v, verso=0):
+    """I sensi della linea in cui vale una riga con quel verso: di una strada a senso unico, solo il suo."""
+    return (v.senso,) if v.senso else (verso,) if verso else (1, -1)
+
+
 def rammenda(vie, sciolti, duri):
+    """`cuci` finché resta qualcosa: ai pezzetti di un incrocio la deroga arriva da quelli appena ricuciti (Bahnhofgasse e Molkereistraße a Bischofshofen).
+    Dopo la prima volta solo i buchi corti, e niente code, che si allungherebbero a ogni giro."""
+    out = cuci(vie, sciolti, duri)
+    while nuovi := out and cuci(vie, sciolti + out, duri, CODA_M, 0): out += nuovi
+    return out
+
+
+def cuci(vie, sciolti, duri, buco=BUCO_M, fondo=CODA_M):
     """I pezzetti della stessa strada, col divieto della mappa, rimasti senza deroga fra quelli che l'hanno avuta: OSM la spezza in segmenti anche di 2 m, e
     la linea ufficiale non cade su tutti. Per un divieto non conta, ma una deroga con un buco non fa passare nessuno (B159 a Bischofshofen, 28/12/2026).
-    Si chiudono i buchi fino a BUCO_M fra due pezzi con la deroga, e gli avanzi fino a CODA_M in fondo."""
+    Si chiudono i buchi fino a `buco` metri fra due pezzi con la deroga, e gli avanzi fino a `fondo` in fondo. Un senso alla volta: Salisburgo scrive ogni senso in
+    una riga sua, e le due non cadono sugli stessi segmenti (B159 e L241, 30/12/2026). Entrano (via, segmento, riga, verso), escono (via, segmento, riga, senso)."""
     chi = lambda v: v.sigle | ({v.tag["name"]} if v.tag.get("name") else set())
-    fatti, tocca = {(v.id, i) for v, i, *_ in sciolti}, {}
-    for v, i, d, r in sciolti:
-        if (v.id, i) not in duri:
-            for n in (v.nodi[i], v.nodi[i + 1]): tocca.setdefault(n, (v, r))
+    fatti, tocca = {(v.id, i, s) for v, i, r, verso in sciolti for s in sensi(v, verso)}, {}
+    for v, i, r, verso in sciolti:
+        for s in sensi(v, verso):
+            if (v.id, i, s) in duri: continue
+            a, b = (i, i + 1) if s == 1 else (i + 1, i)           # si entra nel pezzo da a e se ne esce da b
+            for k in ((v.nodi[b], 1), (v.nodi[a], -1)): tocca.setdefault(k, []).append((v, i, r))
     if not tocca: return []
     nodi = {}
     for v in vie:
         if v.tag.get("hgv") != "no" and "maxweight" not in v.tag: continue
         for i in range(len(v.nodi) - 1):
-            if (v.id, i) not in fatti:
+            if any((v.id, i, s) not in fatti for s in sensi(v)):
                 for n in (v.nodi[i], v.nodi[i + 1]): nodi.setdefault(n, []).append((v, i))
     out, visti = [], set()
-    for inizio, (v0, r) in tocca.items():
+    altro = lambda k, v, i: any(x is not v or j != i for x, j, _ in tocca.get(k, ()))         # un pezzo con la deroga che non sia questo: non si torna indietro
+    for (inizio, via), da in tocca.items():                       # via 1: da qui si va avanti; -1: a questo nodo si arriva
+        v0, _, r = da[0]
         pezzo, capi, coda = {}, {inizio}, [inizio]
-        while coda and sum(x[2] for x in pezzo.values()) <= BUCO_M:
-            for v, i in nodi.get(coda.pop(), ()):
-                if (v.id, i) in pezzo or (v.id, i) in visti or not chi(v) & chi(v0) or not sciolto(v.tag, r): continue
-                pezzo[v.id, i] = (v, i, geo.metri(v.punti[i], v.punti[i + 1]))
-                for n in (v.nodi[i], v.nodi[i + 1]):
-                    if n in tocca: capi.add(n)
-                    elif n not in coda: coda.append(n)
-        lungo = sum(x[2] for x in pezzo.values())
-        if not pezzo or any(k in duri for k in pezzo) or lungo > (BUCO_M if len(capi) > 1 else CODA_M): continue
+        while coda and sum(x[3] for x in pezzo.values()) <= buco:
+            n = coda.pop()
+            for v, i in nodi.get(n, ()):
+                s = via if v.nodi[i] == n else -via; k = (v.id, i, s)
+                if k in pezzo or (v.id, i, -s) in pezzo or k in visti or k in fatti or n == inizio and not altro((n, via), v, i) or s not in sensi(v) or not chi(v) & chi(v0) or not sciolto(v.tag, r, s): continue
+                pezzo[k] = (v, i, s, geo.metri(v.punti[i], v.punti[i + 1])); m = v.nodi[i + 1] if v.nodi[i] == n else v.nodi[i]
+                if altro((m, -via), v, i): capi.add(m)
+                elif m not in coda: coda.append(m)
+        lungo = sum(x[3] for x in pezzo.values())
+        if not pezzo or any(k in duri for k in pezzo) or lungo > (buco if len(capi) > 1 else fondo): continue
         visti |= set(pezzo)
-        for v, i, _ in pezzo.values(): out.append((v, i, sciolto(v.tag, r))); scrivi_eccezioni(v.coperti.setdefault(i, {}), r)
+        for v, i, s, _ in pezzo.values(): out.append((v, i, r, s)); scrivi_eccezioni(v.coperti.setdefault(i, {}), r, 0 if v.senso else s)
     return out
+
+
+def deroghe(vie, sciolti, duri):
+    """Le deroghe da aggiungere ai limiti che la mappa ha già, ricucite: (via, segmento, etichette). Un altro divieto ufficiale senza deroga sullo stesso
+    pezzo, in quel senso, vince. Quella che vale nei due sensi si scrive senza senso."""
+    per = {}
+    for v, i, r, s in [(v, i, r, s) for v, i, r, verso in sciolti for s in sensi(v, verso)] + rammenda(vie, sciolti, duri):
+        if (v.id, i, s) not in duri: per.setdefault((v.id, i), (v, {}))[1].update(sciolto(v.tag, r, s))
+    for (_, i), (v, d) in per.items():
+        for b in ("maxweight", "hgv"):
+            f, g = (d.get(b + LATO[s] + ":conditional") for s in (1, -1))
+            if (f or g) if v.senso else f and f == g:
+                for s in (1, -1): d.pop(b + LATO[s] + ":conditional", None)
+                d[b + ":conditional"] = f or g
+        if d: yield v, i, d
+
+
+def ripiega_limiti(tag, c):
+    """I limiti nuovi uguali nei due sensi si scrivono senza senso: è lo stesso, e un motore di prima legge anche la deroga."""
+    for k in [k for k in c if k.endswith(":forward")]:
+        b = k[:-8]; g = b + ":backward"
+        if b.startswith("nm:") or c.get(g) != c[k] or b in c or any(x in tag for x in (k, g, b + ":conditional", k + ":conditional", g + ":conditional")): continue
+        if c.get(k + ":conditional") != c.get(g + ":conditional"): continue
+        c[b] = c.pop(k); del c[g]
+        if (x := c.pop(k + ":conditional", None)) is not None: c[b + ":conditional"] = x; del c[g + ":conditional"]
 
 
 # chi passa lo stesso, nelle lingue delle fonti: le parole che stanno sotto il cartello
@@ -531,7 +575,10 @@ def scrivi_eccezioni(c, r, verso=0):
 def ripiega_eccezioni(c):
     """Le voci uguali nei due sensi tornano in `nm:except`: Salisburgo scrive ogni senso in una riga sua, e le app di prima leggono solo quella chiave."""
     voci = {k: [x for x in c.get("nm:except" + s, "").split("|") if x] for k, s in LATO.items()}
-    for x in [x for x in voci[1] if x in voci[-1]]: voci[1].remove(x); voci[-1].remove(x); voci[0].append(x)
+    ha = {x.split()[0] for x in voci[0]}
+    for x in [x for x in voci[1] if x in voci[-1]]:
+        voci[1].remove(x); voci[-1].remove(x)
+        if x.split()[0] not in ha: voci[0].append(x)
     for k, s in LATO.items():
         if voci[k]: c["nm:except" + s] = "|".join(voci[k])
         else: c.pop("nm:except" + s, None)
@@ -820,24 +867,22 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             if e: v.coperti.setdefault(i, {}).update(e); nuovo += l
             # anche dove il divieto c'era già: la mappa di solito non dice chi passa lo stesso
             if e or not r.get("_verifica") and quale(v.tag, r) in ("uguale", "altro") and not c: scrivi_eccezioni(v.coperti.setdefault(i, {}), r, 0 if vecchio else verso)
-            if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica"): duri.add((v.id, i))
-            if d := sciolto(v.tag, q, verso): sciolti.append((v, i, d, q, verso))
+            if r["tipo"] in ("massa", "camion") and r["eccetto"] not in ("destinazione", "non detto") and not q.get("_verifica"): duri |= {(v.id, i, s) for s in sensi(v, verso)}
+            if sciolto(v.tag, q, verso): sciolti.append((v, i, q, verso))
             segna_zona(v, i, q, verso)
         esito = "collocato" if presi > .7 * tot else "in parte" if presi > .2 * tot else "non collocato"
         if esito != "non collocato" and not nuovo and det and max(det, key=det.get) in ("niente", "più alto") and (r.get("_verifica") or r.get("_corsie") == "via" or r["tipo"] in cartelli.DURI and r["eccetto"]): esito = "da verificare"
         r["_vie"] = ", ".join(f"{n} {x:.0f}" for n, x in sorted(nomi.items(), key=lambda x: -x[1])[:3])
         righe.append((r, esito, m_tot, nuovo, max(det, key=det.get) if det else "", (r["linee"][0][0], r["linee"][-1][-1])))
     m = 0.0
-    for v, i, d in [x[:3] for x in sciolti] + rammenda(vie, [x[:4] for x in sciolti if not x[4]], duri):
+    for v, i, d in deroghe(vie, sciolti, duri):
         c = v.coperti.setdefault(i, {})
-        # un altro divieto ufficiale senza deroga sullo stesso pezzo vince
-        if (v.id, i) in duri: continue
         d = {k: x for k, x in d.items() if k not in c and k.split(":")[0] not in c}
         if d: c.update(d); m += geo.metri(v.punti[i], v.punti[i + 1])
     if m: print(f"deroga per chi consegna aggiunta a limiti che la mappa aveva già: {m / 1000:.0f} km")
     m = 0.0; usate = set()
     for v in vie:
-        for c in v.coperti.values(): ripiega_eccezioni(c)
+        for c in v.coperti.values(): ripiega_eccezioni(c); ripiega_limiti(v.tag, c)
         for i, voci in v.zone.items():
             if e := etichetta_zone({**v.tag, **v.coperti.get(i, {})} if "hgv" in v.coperti.get(i, {}) else v.tag, voci): v.coperti.setdefault(i, {})["nm:zone"] = e; usate |= codici_zone(e); m += geo.metri(v.punti[i], v.punti[i + 1])
     if usate: print(f"deroga che vale solo per una zona: {m / 1000:.0f} km, {len(usate)} zone")

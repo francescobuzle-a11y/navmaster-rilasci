@@ -353,6 +353,7 @@ def prova_eccezioni():
     assert c == {"nm:except": "7.5 carico|0 nd", "nm:except:forward": "18 residenti", "nm:except:backward": "18 consegne"}, c
     colloca.ripiega_eccezioni(c); assert c == {"nm:except": "7.5 carico|0 nd", "nm:except:forward": "18 residenti", "nm:except:backward": "18 consegne"}, c
     c = {"nm:except:forward": "7.5 locale|18 residenti", "nm:except:backward": "7.5 locale"}; colloca.ripiega_eccezioni(c); assert c == {"nm:except": "7.5 locale", "nm:except:forward": "18 residenti"}, c
+    c = {"nm:except": "7.5 locale", "nm:except:forward": "7.5 locale", "nm:except:backward": "7.5 locale"}; colloca.ripiega_eccezioni(c); assert c == {"nm:except": "7.5 locale"}, c
     c = {"hgv": "no"}; colloca.ripiega_eccezioni(c); assert c == {"hgv": "no"}
 
 
@@ -360,13 +361,59 @@ def prova_rammenda():
     """Bischofshofen, 28/12/2026: la B159 è hgv=no, la deroga ufficiale lasciava fuori segmenti di pochi metri e chi consegnava restava chiuso fuori."""
     n = lambda da, a, passo=20: [(i, (13.2, 47.4 + i * passo * M)) for i in range(da, a + 1)]; r = {"tipo": "massa", "t": 7.5, "eccetto": "destinazione", "verso": 0, "testo": ""}
     b, nome, altra = via(1, n(0, 30), ref="B159", hgv="no"), via(2, n(30, 32), ref="B159", hgv="no"), via(3, [(5, (13.2, 47.4 + 100 * M)), (900, (13.201, 47.4 + 100 * M))], name="Feldgasse", hgv="no")
-    d = {"hgv:conditional": "yes @ destination"}; vie = [b, nome, altra]; f = lambda si, duri=(), vv=vie: {(v.id, i) for v, i, _ in colloca.rammenda(vv, [(v, i, d, r) for v, i in si], set(duri))}
+    vie = [b, nome, altra]
+    def f(si, duri=(), vv=vie):
+        q = [(v.id, i, s) for v, i, _, s in colloca.rammenda(vv, [(v, i, r, 0) for v, i in si], {(a, i, s) for a, i in duri for s in (1, -1)})]
+        assert len(set(q)) == len(q) and {(a, i) for a, i, s in q if s == 1} == {(a, i) for a, i, s in q if s == -1}; return {x[:2] for x in q}
     tutti = [(b, i) for i in range(30)]
     assert f([x for x in tutti if x[1] not in (5, 6, 20)]) == {(1, 5), (1, 6), (1, 20), (2, 0), (2, 1)}                    # i buchi, e i 40 m in fondo; non la via di lato
     assert f([x for x in tutti if not 5 <= x[1] < 20]) == {(2, 0), (2, 1)}                                                  # 300 m senza deroga: non è un buco
     assert f([x for x in tutti if x[1] != 5], duri={(1, 5)}) == {(2, 0), (2, 1)}                                            # lì un altro divieto ufficiale non ha deroghe
     lunga = via(4, [(30, (13.2, 47.4 + 600 * M)), (950, (13.2, 47.4 + 700 * M))], ref="B159", hgv="no"); assert f(tutti, vv=[b, lunga]) == set()
     aperta = via(5, n(30, 31), ref="B159"); assert f(tutti, vv=[b, aperta]) == set() and f([]) == set()
+
+
+def prova_rammenda_senso():
+    """Salisburgo scrive ogni senso in una riga sua, e le due non cadono sugli stessi segmenti: sulla B159 e sulla L241 restavano chiusi 3 metri (30/12/2026)."""
+    n = lambda da, a, passo=20: [(i, (13.2, 47.4 + i * passo * M)) for i in range(da, a + 1)]; r = {"tipo": "massa", "t": 7.5, "eccetto": "destinazione", "testo": ""}
+    # la seconda strada è disegnata al contrario: di là il senso della riga è l'altro
+    a, b = via(1, n(0, 10), ref="B159", hgv="no"), via(2, n(10, 20)[::-1], ref="B159", hgv="no"); q = lambda si, duri=(), vv=(a, b): sorted((v.id, i, s) for v, i, _, s in colloca.rammenda(vv, [(v, i, r, s) for v, i, s in si], set(duri)))
+    nord = [(a, i, 1) for i in range(10)] + [(b, i, -1) for i in range(10)]; sud = [(v, i, -s) for v, i, s in nord]
+    assert q(nord) == [] == q(nord + sud)
+    assert q([x for x in nord if x[:2] not in ((a, 9), (b, 9))]) == [(1, 9, 1), (2, 9, -1)]                                   # il buco a cavallo, solo verso nord
+    assert q([x for x in nord if x[:2] != (a, 4)] + [x for x in sud if x[:2] != (b, 3)]) == [(1, 4, 1), (2, 3, 1)]
+    assert q([x for x in nord if x[:2] != (a, 4)] + sud, duri={(1, 4, 1)}) == [] and q([x for x in nord if x[:2] != (a, 4)] + sud, duri={(1, 4, -1)}) == [(1, 4, 1)]
+    assert q([x for x in nord if not 2 <= x[1] < 9 or x[0] is b]) == [(1, i, 1) for i in range(2, 9)]                          # 140 m fra due pezzi: un buco
+    assert q([(a, i, 1) for i in range(4)] + [(b, i, 1) for i in range(5, 10)]) == []                                      # uno va a nord e l'altro a sud: non è un buco fra i due
+    # in fondo solo 40 m, e un senso unico nel suo senso
+    assert q([(a, i, 1) for i in range(8)], vv=(a,)) == [(1, 8, 1), (1, 9, 1)] and q([(a, i, 1) for i in range(7)], vv=(a,)) == []
+    u = via(3, n(10, 12), ref="B159", hgv="no", oneway="yes"); g = via(4, n(10, 12)[::-1], ref="B159", hgv="no", oneway="yes")
+    assert q([(a, i, 1) for i in range(10)], vv=(a, u)) == [(3, 0, 1), (3, 1, 1)] and q([(a, i, 1) for i in range(10)], vv=(a, g)) == []
+    # nell'altro senso la deroga c'è già, pezzo per pezzo: non ferma chi ricuce questo
+    assert q(nord + [x for x in sud if x[0] is b or x[1] < 4]) == [(1, i, -1) for i in range(4, 10)]
+    # un incrocio di Bischofshofen: chi viene dalla via di lato (nodo 21) e va a sud passa su due pezzetti che prendono la deroga l'uno dall'altro
+    x = lambda i, *p: (i, (13.2 + p[0] * M, 47.4 + p[1] * M)); s1, n1, s2, n2 = x(20, 30, 0), x(22, 30, 24), x(23, 15, 0), x(24, 15, 24); su = dict(ref="B159", hgv="no", oneway="yes")
+    vv = (via(5, [x(30, 30, -50), s1], **su), via(6, [n1, x(31, 30, 70)], **su), via(7, [x(32, 15, 70), n2], **su), via(8, [s2, x(33, 15, -50)], **su), via(9, [s1, x(21, 30, 7)], ref="B159", hgv="no"), via(10, [x(21, 30, 7), n1], ref="B159", hgv="no"),
+          via(11, [n1, n2], ref="B159", hgv="no"), via(12, [n2, s2], ref="B159", hgv="no"), via(13, [s2, s1], ref="B159", hgv="no"))
+    assert {k[0]: k[2] for k in q([(v, 0, 0) for v in vv[:4]], vv=vv) if k[2] == -1}.keys() == {9, 10, 11, 12, 13} and len(q([(v, 0, 0) for v in vv[:4]], vv=vv)) == 10
+    lunga = via(14, n(0, 60), ref="B159", hgv="no"); assert q([(lunga, i, 1) for i in range(10)], vv=(lunga,)) == []                # una coda lunga resta fuori tutta, a ogni giro
+    # le etichette: nei due sensi senza senso, in uno solo col suo
+    d = lambda si, duri=(), vv=(a, b): {(v.id, i): e for v, i, e in colloca.deroghe(vv, [(v, i, r, s) for v, i, s in si], set(duri))}
+    e = d(nord + [x for x in sud if x[:2] != (a, 4)]); assert len(e) == 20 and set(map(str, e.values())) == {"{'hgv:conditional': 'yes @ destination'}"}, e
+    e = d(nord); assert e[1, 0] == {"hgv:forward:conditional": "yes @ destination"} and e[2, 0] == {"hgv:backward:conditional": "yes @ destination"}
+    e = d(nord + sud, duri={(1, 0, -1)}); assert e[1, 0] == {"hgv:forward:conditional": "yes @ destination"} and e[1, 1] == {"hgv:conditional": "yes @ destination"}
+    assert d([(u, 0, 0)], vv=(u,)) == {(3, 0): {"hgv:conditional": "yes @ destination"}, (3, 1): {"hgv:conditional": "yes @ destination"}}
+
+
+def prova_ripiega_limiti():
+    """Lo stesso limite nei due sensi si scrive una volta sola: un motore di prima di uno scritto per senso non legge la deroga."""
+    d = "none @ destination"; k = "maxweightrating:hgv"
+    def f(c, **tag): c = dict(c); colloca.ripiega_limiti({x.replace("__", ":"): v for x, v in tag.items()}, c); return c
+    due = {k + ":forward": "7.5", k + ":forward:conditional": d, k + ":backward": "7.5", k + ":backward:conditional": d}
+    assert f(due) == {k: "7.5", k + ":conditional": d} == f(due, maxweight="12") and f({"maxheight:forward": "3.5", "maxheight:backward": "3.5"}) == {"maxheight": "3.5"}
+    for c in ({**due, k + ":backward": "3.5"}, {x: v for x, v in due.items() if x != k + ":backward:conditional"}, {k + ":forward": "7.5"}, {"nm:except:forward": "0 nd", "nm:except:backward": "0 nd"}): assert f(c) == c
+    # la mappa ha già qualcosa di suo per un senso, o a certe ore
+    assert f(due, maxweightrating__hgv__forward="12") == due == f(due, maxweightrating__hgv__conditional="none @ (22:00-06:00)")
 
 
 def prova_zone():
