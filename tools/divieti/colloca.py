@@ -617,7 +617,8 @@ def leggi(pbf, punti, divieti, ancore):
         if o.tags.get("highway") == "milestone":
             k = km_pietra(o.tags)
             if k is not None: pietre.append((p, k, sigle(o.tags.get("ref")) | sigle(o.tags.get("road"))))
-        for n in {o.tags.get("name"), o.tags.get("name:it"), o.tags.get("old_name")} - {None} if "place" in o.tags else (): luoghi.setdefault(posto(n), []).append(p)
+        for n in {o.tags.get("name"), o.tags.get("name:it"), o.tags.get("old_name")} - {None} if "place" in o.tags else ():
+            for k in (posto(n), "~" + senza_di(posto(n))): luoghi.setdefault(k, []).append(p)
     for o in osmium.FileProcessor(pbf).with_locations().with_filter(osmium.filter.KeyFilter("highway")):
         if o.is_way():
             h = o.tags["highway"]
@@ -635,6 +636,11 @@ def posto(s):
     s = re.sub(r"\(.*?\)|\bP\.?\s?T\.?\s?F\.?", " ", unicodedata.normalize("NFD", s.upper().replace("Î", "I").replace("Â", "A")))
     s = "".join(c for c in s if not unicodedata.combining(c))
     return re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9]+", " ", re.sub(r"\b(LIM|MUN|IES|INTR|CENTRU|ORAS|MUNICIPIUL)\b\.?", " ", s))).strip()
+
+
+def senza_di(p):
+    """Il nome senza «di», «del»: la chiave con «~» davanti, che solo `verso_le_mete` guarda."""
+    return " ".join(x for x in p.split() if x not in {"DI", "D", "DEL", "DELLA", "DELL", "DEI", "DEGLI", "DELLE", "DE"})
 
 
 def capi(kk, g, mie, per, luoghi, segna):
@@ -715,8 +721,8 @@ def verso_le_mete(r, g, luoghi):
     a, b = r["km"]; versi = set(); punto = lambda km: g.taglia(*(lambda s: (s, s + 2))(min(max(g.metro(km)[0], 0), g.lunga - 5)))[0]
     su, giu, qui = punto(b + META_KM), punto(a - META_KM), punto((a + b) / 2)
     for m in r.get("mete", ()):
-        # di un nome vale il posto più vicino: di Macerata ce n'è una, di San Giovanni cento
-        p = min(luoghi.get(posto(m), ()), key=lambda p: geo.metri(p, qui), default=None)
+        # di un nome vale il posto più vicino: di Macerata ce n'è una, di San Giovanni cento. «Colle Val d'Elsa» è Colle di Val d'Elsa
+        p = min(luoghi.get(posto(m)) or luoghi.get("~" + senza_di(posto(m)), ()), key=lambda p: geo.metri(p, qui), default=None)
         if not p or geo.metri(p, qui) > META_MAX_M: return 0
         d = geo.metri(p, giu) - geo.metri(p, su); versi.add(1 if d > META_KM * 500 else -1 if d < -META_KM * 500 else 0)
     return versi.pop() if len(versi) == 1 else 0

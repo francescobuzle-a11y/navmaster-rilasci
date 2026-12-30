@@ -256,25 +256,53 @@ MERCI_IT = r"trasporto (?:di )?merci|trasportano merci|autocarri|autotreni|autoa
 STRADA_IT = re.compile(r"\b(SS|SP|SR|NSA|SGC|R\.\s?A\.|RA|A)\s*(\d+)\b((?:(?!\b(?:SS|SP|SR|NSA|SGC)\s*\d)[^,;])*?)\s(?:dal|al) km\s*(\d+)\+(\d+)(?:\s+al km\s*(\d+)\+(\d+))?(?=([^;]{0,90}))")
 
 
-META_IT = r"\b(?:dir(?:ezione|\.)|verso|senso di marcia)\s*([a-z']{4,})"
+# «direzione Colle Val d'Elsa»: il nome finisce alla virgola, a un numero o a una di queste parole
+META_IT = re.compile(r"\b(?:dir(?:ezione|\.)|verso|senso di marcia) *([a-z'](?:(?!\bdir(?:ezione|\.)|\bverso\b)[a-z' .-])*)")
+NOME_FINITO = {"in", "a", "al", "all", "alla", "dal", "da", "dalla", "per", "con", "su", "sul", "sulla", "che", "nel", "nella", "tra", "fra", "ad", "sia", "km", "attuando", "corsia", "carreggiata", "eccetto", "tranne"}
+NON_POSTI = {"monte", "valle", "mare", "nord", "sud", "est", "ovest", "opposta", "opposto", "obbligatoria", "di", "del", "della", "la", "il", "lo"}
+SIGLE_IT = dict(re.findall(r"([a-z]{2}):([a-z' ]+?)(?=\s+[a-z]{2}:|$)", """ag:agrigento al:alessandria an:ancona ao:aosta ar:arezzo ap:ascoli piceno at:asti av:avellino ba:bari bt:barletta bl:belluno bn:benevento bg:bergamo bi:biella bo:bologna
+bz:bolzano bs:brescia br:brindisi ca:cagliari cl:caltanissetta cb:campobasso ce:caserta ct:catania cz:catanzaro ch:chieti co:como cs:cosenza cr:cremona kr:crotone cn:cuneo en:enna fm:fermo fe:ferrara fi:firenze
+fg:foggia fc:forli fr:frosinone ge:genova go:gorizia gr:grosseto im:imperia is:isernia aq:l'aquila sp:la spezia lt:latina le:lecce lc:lecco li:livorno lo:lodi lu:lucca mc:macerata mn:mantova
+ms:massa mt:matera me:messina mi:milano mo:modena mb:monza na:napoli no:novara nu:nuoro or:oristano pd:padova pa:palermo pr:parma pv:pavia pg:perugia pu:pesaro pe:pescara pc:piacenza pi:pisa pt:pistoia
+pn:pordenone pz:potenza po:prato rg:ragusa ra:ravenna rc:reggio calabria re:reggio emilia ri:rieti rn:rimini rm:roma ro:rovigo sa:salerno ss:sassari sv:savona si:siena sr:siracusa so:sondrio
+ta:taranto te:teramo tr:terni to:torino tp:trapani tn:trento tv:treviso ts:trieste ud:udine va:varese ve:venezia vb:verbania vc:vercelli vr:verona vv:vibo valentia vi:vicenza vt:viterbo""".replace("\n", " ")))
+
+
+def anas_nomi(dopo):
+    """I posti verso cui va un tratto, per intero: «direzione Colle Val d'Elsa», «in dir. RM-IS» (Isernia: si legge la seconda). None se la frase vale nei due
+    sensi o dopo un «e» ne nomina un altro."""
+    if re.search(r"entramb[ei]|ambo |ambedue|ambi i|due sensi|doppio senso", dopo): return None
+    out = []
+    for m in META_IT.finditer(dopo):
+        if x := re.match(r"(?:([a-z]{2}) ?- ?)?([a-z]{2})\b(?![a-z'])", m[1]):
+            if (x[1] is None or x[1] in SIGLE_IT) and x[2] in SIGLE_IT and x[2] not in NOME_FINITO: out.append(SIGLE_IT[x[2]]); continue
+        nome = []; parole = m[1].replace(".", " ").split()
+        for i, p in enumerate(parole):
+            if p in ("e", "ed"):
+                if nome and i + 1 < len(parole) and len(parole[i + 1]) > 2 and parole[i + 1] not in NOME_FINITO: return None
+                break
+            if p in NOME_FINITO or p.startswith(("all'", "dall'", "sull'", "nell'")) or not nome and p in NON_POSTI or p == "-": break
+            nome.append(p)
+        if nome and len(nome[0]) + len(nome) > 3: out.append(" ".join(nome))
+    return sorted(set(out))
 
 
 def anas_mete(dopo):
     """I posti verso cui vale un tratto, quando il nome della strada non dice da che parte crescono i km: «SS361 … direzione Macerata». Li cerca colloca.py
     sulla mappa. Niente se la frase vale nei due sensi o ne nomina due."""
-    if re.search(r"entramb[ei]|ambo |ambedue|ambi i|due sensi|doppio senso", dopo) or re.search(META_IT + r" ed? [a-z']{4,}", dopo): return []
-    return sorted(set(re.findall(META_IT, dopo)) - {"monte", "valle", "mare", "nord", "sud", "opposta", "opposto", "obbligatoria"})
+    return anas_nomi(dopo) or []
 
 
 def anas_verso(nome, dopo):
     """Il senso di un tratto: 1 verso i km che crescono, -1 il contrario, 0 tutti e due. «A19 PALERMO - CATANIA … direzione Palermo»: i km partono dal
     primo nome, quindi si va verso i km più bassi."""
-    if re.search(r"entramb[ei]|ambo |ambedue|ambi i|due sensi|doppio senso", dopo): return 0
+    mete = anas_nomi(dopo)
+    if mete is None: return 0
     if "decrescente" in dopo or "carreggiata sinistra" in dopo: return -1
     if "crescente" in dopo or "carreggiata destra" in dopo: return 1
-    capi = [x.split() for x in piatto(nome).split(" - ")]; mete = re.findall(META_IT, dopo)
-    if len(capi) != 2 or not mete or re.search(META_IT + r" ed? [a-z']{4,}", dopo): return 0
-    v = {-1 if m in capi[0] else 1 if m in capi[1] else 0 for m in mete}
+    capi = [x.split() for x in piatto(nome).split(" - ")]
+    if len(capi) != 2 or not mete: return 0
+    v = {-1 if m in capi[0] else 1 if m in capi[1] else 0 for m in (x.split()[0] for x in mete)}
     return v.pop() if len(v) == 1 else 0
 
 
@@ -282,6 +310,10 @@ def anas_verso(nome, dopo):
 # delle rampe di Civitavecchia chiudevano la SS698, i 3,9 m di un sottopasso la SS348 Feltrina che gli passa sopra)
 CORSIA_ALTRA = re.compile(r"\b(?:sull[ae]? (?:corsi[ae] di (?:sorpasso|sinistra|emergenza|accelerazione|decelerazione)|ramp[ae])|(?:sull[oae]?|sugli|sul|nel) (?:svincol[oi]|sottopass[oi]|complanar[ei]))")
 CORSIA_SUA = re.compile(r"tutte le corsie|corsi[ae] di (?:marcia|destra)")
+# il divieto è di un'altra strada, e ANAS lo scrive col km della statale vicina: la complanare della SS106 sul Tara, la comunale che scavalca la SS16 a Bari, il
+# cavalcavia fra la A14 e la SS16 ad Ancona. «Su tutte le corsie» qui vuol dire di quella strada, e a volte lo dice solo l'oggetto
+ALTRA_STRADA = re.compile(r"\bsull[ae] complanar[ei]|\bsulla strada (?:comunale|provinciale|vicinale|poderale|interpoderale)|\bcavalcavia in (?:uscita|entrata|ingresso)")
+ALTRA_STRADA_QUI = re.compile(ALTRA_STRADA.pattern + r"|\bdella strada (?:comunale|provinciale|vicinale|poderale|interpoderale)")
 
 
 def anas_strade(testo):
@@ -292,7 +324,7 @@ def anas_strade(testo):
         su = re.match(r"\s*/?\s*(bis|ter|quater|quinquies|dir(?:\s?/?\s?[A-C])?|var(?:\s?/?\s?[A-C])?|racc)\b", m[3], re.I)
         a = int(m[4]) + int(m[5]) / 1000; b = int(m[6]) + int(m[7]) / 1000 if m[6] else a
         dopo = piatto(re.split(r"\b(?:SS|SP|SR|R\.A\.|NSA|SGC|A) ?\d", testo[m.start(8):m.start(8) + 320])[0])
-        if CORSIA_ALTRA.search(dopo) and not CORSIA_SUA.search(dopo): continue
+        if ALTRA_STRADA_QUI.search(dopo) or CORSIA_ALTRA.search(dopo) and not CORSIA_SUA.search(dopo): continue
         v = anas_verso(m[3], dopo); mete = [] if v else anas_mete(dopo)
         # «dal km 81 al km 78, direzione Civitavecchia»: i km sono scritti nel verso di marcia
         if not v and a > b and len(mete) == 1: v, mete = -1, []
@@ -318,6 +350,7 @@ def anas(leggi):
         oggetto = piatto(pulito(o.get("OGGETTO") or ""))
         # «trova applicazione in caso di neve o di strada ghiacciata»: d'estate, e d'inverno col sereno, si passa (SS650 Trignina, SS16, SS17, 28/12/2026)
         if piatto(o.get("CAUSA_DETT") or "") == "neve" or SOLO_NEVE.search(oggetto): scarti.append(f"{o['NUMERO_ORDINANZA']}: vale solo con la neve o il ghiaccio"); continue
+        if m := ALTRA_STRADA.search(oggetto): scarti.append(f"{o['NUMERO_ORDINANZA']}: di un'altra strada: {oggetto[max(0, m.start() - 60):m.end() + 50]}"); continue
         for pezzo in re.split(r"L'Ordinanza sarà applicata all[ae] seguent[ei] tratt[ae]:?|L'Ordinanza sarà applicata alla tratta", pulito(o["RIEPILOGO"]))[1:]:
             testa, _, coda = pezzo.partition("attuando i seguenti provvedimenti")
             pp = piatto(coda)
@@ -484,7 +517,9 @@ def main():
             if p == "italy": d["ancore"] = list({(x["strada"], x["km"]): x for x in (prima or {}).get("ancore", []) + d["ancore"]}.values())
         if p == "austria":
             zz = at_zone(); servono = {c for r in d["divieti"] for x in (r.get("zona") or {}).values() for c in x} - {zone.RESTO}
-            if servono: d["zone"] = {"_fonti": zz["_fonti"], **{c: zz["zone"][c] for c in sorted(servono)}}
+            # righe tenute da un giro prima, con un codice che zone.py non scrive più: per il motore è una zona sconosciuta, e la deroga non vale
+            if manca := servono - set(zz["zone"]): note.append("AVVISO zone delle deroghe senza confini: " + ", ".join(sorted(manca)))
+            if servono: d["zone"] = {"_fonti": zz["_fonti"], **{c: zz["zone"][c] for c in sorted(servono - manca)}}
         json.dump(d, open(os.path.join(a.fuori, f"divieti-{p}.json"), "w", encoding="utf8"), ensure_ascii=False, separators=(",", ":"))
         if a.archivia and p in ARCHIVI: archivia(p, d, ora)
         print(f"== {p}"); print("\n".join(note))

@@ -34,6 +34,27 @@ def prova_anas_tratti():
     assert raccogli.anas_strade(ss47) == [] and len(raccogli.anas_strade(ss47.replace("di sorpasso", "di marcia"))) == 1
 
 
+def prova_anas_mete():
+    """I nomi interi, le sigle delle province, e i divieti che sono di un'altra strada (300 righe rilette il 30/12/2026)."""
+    n = raccogli.anas_nomi
+    assert n("su tutte le corsie , direzione colle val d'elsa ") == ["colle val d'elsa"] and n("direzione civitanova m. ") == ["civitanova m"] and n("direzione viterbo ") == ["viterbo"]
+    assert n("superiore a 6.5 t in dir. rm-is ad eccezione degli autobus di linea ") == ["isernia"] and n("carreggiata dir. cn ") == ["cuneo"] and n("direzione lt-cz ") == ["catanzaro"]
+    assert n("pagino dx, dir. fano ") == ["fano"] and n("direzione trieste, direzione venezia ") == ["trieste", "venezia"] and n("sia in direzione cannobio che in direzione malesco ") == ["cannobio", "malesco"]
+    assert n("direzione rimini e san marino ") is None and n("in entrambe le direzioni ") is None and n("direzione nord ") == [] == n("in direzione della galleria ") == n("in direzione opposta ")
+    assert n("direzione san giovanni in persiceto ") == ["san giovanni"] and n("direzione reggio calabria attuando") == ["reggio calabria"]
+    assert raccogli.anas_strade("SS 85 VENAFRANA dal km 20+370 al km 27+500 su tutte le corsie , limitazione superiore a 6.5 t in dir. RM-IS ad eccezione degli autobus di linea") == [("SS85", 20.37, 27.5, 0, ["isernia"])]
+    assert raccogli.anas_strade("A3 SALERNO - REGGIO CALABRIA dal km 1+000 al km 2+000 , direzione Reggio Calabria")[0][3] == 1
+    # di un'altra strada: la comunale sopra la SS16; il ponte della ferrovia sopra la SS11 invece è della SS11
+    assert raccogli.anas_strade("SS 16 ADRIATICA al km 774+930 su tutte le corsie , della Strada Comunale ' Fondo Favale', sovrappasso alla SS. 16") == []
+    assert len(raccogli.anas_strade("SS 11 PADANA SUPERIORE al km 409+330 su tutte le corsie , sovrappasso ferroviario")) == 1
+    v = "divieto di transito a partire dal 09/02/2026 dalle ore 00:00 interesserà: tutti gli autoveicoli veicoli aventi massa superiore a 7,5t"
+    pagina = lambda *o: json.dumps({"esito": True, "tot_pagine": 1, "results": list(o)})
+    leggi = lambda og: raccogli.anas(Finta(**{"it-anas-T1.json": pagina({**ordine(v), "OGGETTO": og}), "it-anas-E1.json": pagina()}))
+    assert len(leggi("sulla ss 106 jonica")[0]) == 1 and len(leggi("compreso il divieto di immettersi sull'a91 dalle rampe delle complanari interna ed esterna dell'a90")[0]) == 1
+    for og in ("Regolamentazione del transito sulla complanare lato monte della SS 106 “Jonica”", "limitazione in transito sulla Strada Comunale “ Fondo Favale”", "restringimento del cavalcavia in uscita dalla A14 e limitazione ai mezzi"):
+        d, scarti = leggi(og); assert d == [] and "di un'altra strada" in scarti[0], og
+
+
 def prova_anas_senso():
     """Da che parte vale un'ordinanza, nelle parole vere di ANAS (29/12/2026)."""
     s = lambda t: [x[3:] for x in raccogli.anas_strade(t)]
@@ -49,6 +70,7 @@ def prova_mete():
     """«Direzione Rimini»: i km crescono verso nord, Rimini sta a nord. Un posto di traverso, o lontano, non dice niente."""
     g = colloca.Righello([via(1, [(i, (12.0, 43.0 + i * 1000 * M)) for i in range(31)], ref="SS258")]); assert g.tara([(m * 1000, m, 80, 1) for m in (1, 15, 29)]); L = {"RIMINI": [(12.05, 43.4)], "SANSEPOLCRO": [(12.0, 42.9)], "URBINO": [(12.4, 43.0 + 15000 * M)], "PARIGI": [(2.3, 48.8)]}
     v = lambda *m: colloca.verso_le_mete({"km": [14.8, 15.2], "mete": list(m)}, g, L)
+    L["COLLE DI VAL D ELSA"] = L["~COLLE VAL ELSA"] = [(12.0, 43.5)]; L["COLLE"] = [(12.0, 42.95)]; assert v("colle val d'elsa") == 1 and v("colle val badia") == 0
     assert v("rimini") == 1 and v("sansepolcro") == -1 and v("urbino") == 0 == v("parigi") == v("toscana") == v("rimini", "sansepolcro") and v("rimini", "rimini") == 1
 
 
