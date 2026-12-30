@@ -32,6 +32,7 @@ GIRO_M = 3000.0         # più corto di così non è un andata e ritorno: le car
 META_KM = 3.0           # fin dove si va avanti e indietro lungo la strada per capire da che parte sta un posto nominato dalla fonte
 META_MAX_M = 80000.0
 LARGO_LINEA = 25.0      # la linea ufficiale e quella di OSM
+LARGO_ANONIMA = 12.0    # lo stesso, se la fonte non dice che strada è: più in là è un'altra (Jan Steenstraat ad Almere: 3,4 m di una ciclabile a 23 m, 30/12/2026)
 BUCO_KM = 12.0          # una strada che perde il numero dentro una città
 DURATA = 45             # giorni: quanto può restare in giro una mappa prima della prossima
 PUNTO_M = 60.0          # più corto di così è un ponte, non un tratto
@@ -285,7 +286,8 @@ class Rete:
         """I tratti di strada sotto la linea del divieto: {via: {tratto: quota di linea nel verso della via}} e i metri della linea coperti."""
         strada = sigla(r.get("strada")); nomi = {strada, *parenti(strada)} - {""}; osm = r.get("osm") if r.get("osm") in self.ids else None; tutti, propri = {}, {}; tot = 0.0; duro = r["tipo"] in cartelli.DURI
         anonima = not osm and "km" not in r and "punto" not in r and not cartelli.NUMERO.fullmatch(strada)      # una linea che non dice di che strada è
-        largo = LARGO_GEMELLA if r.get("_km") else LARGO_STESSA
+        largo = LARGO_GEMELLA if r.get("_km") else LARGO_STESSA; via = " ".join((r.get("strada") or "").lower().split())
+        nome = lambda v: bool(via) and via in (v.tag.get("name") or "").lower(); chi = lambda v: v.sigle | ({v.tag["name"]} if v.tag.get("name") else set())
         for linea in r["linee"]:
             for a, b in zip(linea, linea[1:]):
                 l = geo.metri(a, b)
@@ -294,12 +296,13 @@ class Rete:
                 n = max(1, round(l / (5 if r["verso"] else 20))); tot += l
                 for k in range(n):
                     f = (k + .5) / n; p = (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f)
-                    vicini, oltre = [], []
+                    vicini, oltre, contro = [], [], []
                     for d, t, c, e, (v, i) in self.g.vicini(p, largo):
                         if v.classe not in STRADE: continue
                         co = angolo(a, b, c, e)
                         # un divieto di un senso solo non può stare su una carreggiata che va dall'altra parte: si guarda quella accanto (B50 a Hartberg)
-                        if abs(co) < .8 or r["verso"] and v.senso and co * r["verso"] * v.senso < 0: continue
+                        if abs(co) < .8: continue
+                        if r["verso"] and v.senso and co * r["verso"] * v.senso < 0: contro.append((d, id(v), v)); continue
                         stessa = bool(nomi & v.sigle) if not osm else v.id == osm
                         if not stessa and troppo(r, v, d): continue
                         # l'altezza di una galleria non è quella delle strade che le stanno sopra; quella di un sottopasso non è del ponte
@@ -311,10 +314,14 @@ class Rete:
                         if not stessa and cartelli.altra(r.get("minore"), strada, v, duro): continue
                         if stessa and d > LARGO_STESSA and v.senso and not v.tag.get("junction"): oltre.append((False, d, d, v, i, co))
                         # il righello dei km segue una carreggiata sola: l'altra può essere più in là
-                        if d > (LARGO_GEMELLA if stessa and v.senso and r["verso"] and r.get("_km") else LARGO_STESSA if stessa else LARGO_LINEA): continue
-                        vicini.append((not stessa, d + (12 if v.classe in MINORI else 0) + (8 if v.tag["highway"].endswith("_link") else 0), d, v, i, co))
+                        if d > (LARGO_GEMELLA if stessa and v.senso and r["verso"] and r.get("_km") else LARGO_STESSA if stessa else LARGO_ANONIMA if anonima and not nome(v) else LARGO_LINEA): continue
+                        # la linea che corre proprio su una stradina è sua, non della via che le passa sopra (Muntmeesterhof ad Almere)
+                        vicini.append((not stessa, d + (12 if v.classe in MINORI and d > 1.5 else 0) + (8 if v.tag["highway"].endswith("_link") else 0), d, v, i, co))
                     if not vicini: continue
-                    m = min(vicini, key=lambda x: x[:3]); propri[id(m[3])] = propri.get(id(m[3]), 0.0) + l / n
+                    m = min(vicini, key=lambda x: x[:3])
+                    # la più vicina va dall'altra parte, e questa ha un altro nome: non è l'altra sua carreggiata, è un'altra strada, libera
+                    if contro and m[0] and min(contro)[0] < m[2] and (io := chi(m[3])) and (lei := chi(min(contro)[2])) and not io & lei: continue
+                    propri[id(m[3])] = propri.get(id(m[3]), 0.0) + l / n
                     buoni = [m]
                     # la stessa strada con le carreggiate divise: anche l'altra, se il divieto è dei due versi
                     if m[3].senso and not r["verso"] and not r.get("solo_sotto"): buoni += [x for x in vicini + oltre if x[3] is not m[3] and x[3].senso and x[3].sigle & (m[3].sigle or {0}) and x[3].classe == m[3].classe and x[5] * x[3].senso * m[5] * m[3].senso < 0]
@@ -405,6 +412,20 @@ def corsie(r, v, i, confini):
     return "forse" if any(geo.metri(v.punti[i], c) < DOGANA_M for c in confini) else None
 
 
+PESANTI = ("maxweightrating:hgv", "maxweight:hgv")
+SALVO = "none @ destination"
+
+
+def salvo_consegne(tag, chiave):
+    """Vero se il limite di peso `chiave` non vale per chi va a consegnare lì."""
+    return bool(re.match(r"none\s*@\s*\(?\s*(destination|delivery)", tag.get(chiave + ":conditional") or ""))
+
+
+def limiti_duri(tag, chiavi, lati):
+    """I limiti di peso che la strada ha già e che valgono anche per chi consegna: {(chiave, lato): tonnellate}."""
+    return {(k, l): t for k in chiavi for l in lati if (t := tonnellate(tag.get(k + l))) and not salvo_consegne(tag, k + l) and not (l and salvo_consegne(tag, k) and tonnellate(tag.get(k)) in (None, t))}
+
+
 def etichette(tag, r, verso):
     """Le etichette OSM del divieto da aggiungere; {} se la mappa ha già altrettanto o di più. verso: 0, 1, -1 nella via."""
     t, dest = r.get("t"), r["eccetto"] in ("destinazione", "non detto")
@@ -429,14 +450,28 @@ def etichette(tag, r, verso):
     if "no" in gia("hgv") and not any(x + ":conditional" in tag for x in ("hgv", "hgv" + lato)): return {}
     # il limite dei soli camion senza deroga nel motore ferma ogni camion, anche il 7 t sotto un «32 t» (ponte di Kjøkøysund, 28/12/2026): dai 7,5 t in su,
     # dove auto e camper non arrivano, si scrive come limite di peso di tutti e conta il peso vero
-    pesato = not dest and t >= 7.5; basso = lambda *k: any(v and v <= t + .01 for v in map(tonnellate, gia(*k)))
-    if pesato and basso("maxweightrating:hgv", "maxweightrating", "maxweight:hgv"): return {}
-    if not pesato and (r.get("solo_camion") or r["tipo"] == "camion" or verso and dest):
+    pesato = not dest and t >= 7.5
+    # un limite più basso basta, ma uno con la deroga non copre questo se vale anche per chi consegna: 13 t sotto un «2,5 t salvo destinazione» ad Auriol spariva,
+    # e il bilico ci passava (way 196519140, 30/12/2026). A parità di peso resta la deroga che la mappa ha letto sul cartello
+    basso = lambda *k: any(v and (v <= t + .01 if dest or not salvo_consegne(tag, x + l) else abs(v - t) < .01) for x in k for l in {"", lato} for v in [tonnellate(tag.get(x + l))])
+    if dest:
+        # un limite di classe senza deroga ferma già ogni camion: scriverci sopra la deroga lo aprirebbe
+        chiusi = {s for s in (1, -1) if any(v < 40 for v in limiti_duri(tag, PESANTI, ("", LATO[s])).values())}
+        if verso in chiusi or len(chiusi) == 2: return {}
+        if chiusi and not verso: return etichette(tag, r, -chiusi.pop())
+    if pesato and basso(*PESANTI, "maxweightrating"): return {}
+    if not pesato and (r.get("solo_camion") or r["tipo"] == "camion" or verso and dest or dest and limiti_duri(tag, ("maxweight",), LATO.values())):
         base = "maxweightrating:hgv" + lato
-        if basso("maxweightrating:hgv", "maxweightrating", "maxweight:hgv", "maxweight"): return {}
-        return {base: f"{t:g}", **({base + ":conditional": "none @ destination"} if dest else {})}
+        if basso(*PESANTI, "maxweightrating", "maxweight"): return {}
+        return {base: f"{t:g}", **({base + ":conditional": SALVO} if dest else {base + ":conditional": None} if salvo_consegne(tag, base) else {})}
     if basso("maxweight"): return {}
-    return {"maxweight" + lato: f"{t:g}", **({"maxweight:conditional": "none @ destination"} if dest else {})}
+    base = "maxweight" + lato; out = {base: f"{t:g}", **({base + ":conditional": SALVO} if dest else {})}
+    for l in {"", lato} if not dest else ():
+        # il limite più basso con la deroga, che la mappa ha già, passa sulla chiave dei soli camion: valgono tutti e due
+        if salvo_consegne(tag, "maxweight" + l):
+            if l == lato: out[base + ":conditional"] = None
+            if (s := tonnellate(tag.get("maxweight" + l))) and s < t and not any(k + lato in tag for k in PESANTI): h = "maxweightrating:hgv" + lato; out |= {h: f"{s:g}", h + ":conditional": SALVO}
+    return out
 
 
 LATO = {0: "", 1: ":forward", -1: ":backward"}
@@ -538,10 +573,16 @@ def deroghe(vie, sciolti, duri):
         if d: yield v, i, d
 
 
+def adesso(v, i):
+    """Le etichette del segmento i con i divieti messi finora; None vuol dire tolta."""
+    return {k: x for k, x in {**v.tag, **v.coperti.get(i, {})}.items() if x is not None}
+
+
 def ripiega_limiti(tag, c):
     """I limiti nuovi uguali nei due sensi si scrivono senza senso: è lo stesso, e un motore di prima legge anche la deroga."""
     for k in [k for k in c if k.endswith(":forward")]:
         b = k[:-8]; g = b + ":backward"
+        if b in tag and k + ":conditional" in c: continue                       # il limite della mappa senza deroga sparirebbe sotto questa
         if b.startswith("nm:") or c.get(g) != c[k] or b in c or any(x in tag for x in (k, g, b + ":conditional", k + ":conditional", g + ":conditional")): continue
         if c.get(k + ":conditional") != c.get(g + ":conditional"): continue
         c[b] = c.pop(k); del c[g]
@@ -872,7 +913,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
             k = quale(v.tag, r); det[k] = det.get(k, 0) + l
             c = corsie(r, v, i, confini); q = {**r, "_verifica": True} if c == "via" else {**r, "eccetto": "non detto"} if c else r
             if c: r["_corsie"] = c
-            e = etichette({**v.tag, **v.coperti.get(i, {})}, q, verso)
+            e = etichette(adesso(v, i), q, verso)
             if vecchio and verso: e = di_prima(e)
             if e: v.coperti.setdefault(i, {}).update(e); nuovo += l
             # anche dove il divieto c'era già: la mappa di solito non dice chi passa lo stesso
@@ -894,7 +935,7 @@ def principale(pbf, punti, file, fuori, rapporto=None):
     for v in vie:
         for c in v.coperti.values(): ripiega_eccezioni(c); ripiega_limiti(v.tag, c)
         for i, voci in v.zone.items():
-            if e := etichetta_zone({**v.tag, **v.coperti.get(i, {})} if "hgv" in v.coperti.get(i, {}) else v.tag, voci): v.coperti.setdefault(i, {})["nm:zone"] = e; usate |= codici_zone(e); m += geo.metri(v.punti[i], v.punti[i + 1])
+            if e := etichetta_zone(adesso(v, i) if "hgv" in v.coperti.get(i, {}) else v.tag, voci): v.coperti.setdefault(i, {})["nm:zone"] = e; usate |= codici_zone(e); m += geo.metri(v.punti[i], v.punti[i + 1])
     if usate: print(f"deroga che vale solo per una zona: {m / 1000:.0f} km, {len(usate)} zone")
     # non ci si ferma: grafo-nm.yml farebbe la mappa senza nessun divieto ufficiale. Una zona senza confine per il motore non vale, cioè la strada resta chiusa
     if senza := usate - set(dati.get("zone") or {}): print("AVVISO zone delle deroghe senza confini, non valgono: " + ", ".join(sorted(senza)))
@@ -934,7 +975,7 @@ def scrivi(pbf, fuori, vie):
             a = 0
             for j in range(1, len(seg) + 1):
                 if j == len(seg) or seg[j] != seg[a]:
-                    w.add_way(osmium.osm.mutable.Way(base=o, nodes=ref[a:j + 1], tags={**{t.k: t.v for t in o.tags}, **seg[a]})); n += 1; a = j
+                    w.add_way(osmium.osm.mutable.Way(base=o, nodes=ref[a:j + 1], tags={k: x for k, x in {**{t.k: t.v for t in o.tags}, **seg[a]}.items() if x is not None})); n += 1; a = j
     print(f"scritto {fuori}: {len(vie)} strade cambiate, {n} pezzi")
 
 

@@ -532,6 +532,43 @@ def prova_sbg():
     assert [x["strada"] for x in buone] == ["L102", "L242", "B159"] and len(scarti) == 2
 
 
+def prova_due_limiti():
+    """Lo stesso pezzo di strada con un limite per tutti e uno più basso salvo chi consegna: valgono tutti e due, in qualunque ordine arrivino."""
+    def metti(tag, *righe):
+        c = {}
+        for t, ecc, verso, *altro in righe:
+            c.update(colloca.etichette({k: x for k, x in {**tag, **c}.items() if x is not None}, {"tipo": "massa", "t": t, "eccetto": ecc, **(altro[0] if altro else {})}, verso))
+        colloca.ripiega_limiti(tag, c); return {k: x for k, x in {**tag, **c}.items() if x is not None}
+    s = "none @ destination"; tutti = {"maxweight": "13", "maxweightrating:hgv": "2.5", "maxweightrating:hgv:conditional": s}; d = "destinazione"
+    # Chemin de Pedeguien ad Auriol: due righe ufficiali, nei due ordini; o il limite per tutti è già in OSM, o ci è già quello con la deroga
+    assert metti({}, (2.5, d, 0), (13, None, 0)) == metti({}, (13, None, 0), (2.5, d, 0)) == metti({"maxweight": "13"}, (2.5, d, 0)) == metti({"maxweight": "2.5", "maxweight:conditional": s}, (13, None, 0)) == tutti
+    # se quello per tutti è più basso, la deroga cade; a parità di peso resta
+    assert metti({}, (7.5, d, 0), (5, None, 0)) == {"maxweight": "5"} == metti({}, (5, None, 0), (7.5, d, 0))
+    assert metti({}, (7.5, d, 0), (7.5, None, 0)) == {"maxweight": "7.5", "maxweight:conditional": s} and metti({"maxweight": "7.5"}, (7.5, d, 0)) == {"maxweight": "7.5"}
+    # un senso solo: il limite per tutti di quel senso resta suo
+    assert metti({}, (2.5, d, 0), (13, None, -1)) == {"maxweight": "2.5", "maxweight:conditional": s, "maxweight:backward": "13", "maxweightrating:hgv:backward": "2.5", "maxweightrating:hgv:backward:conditional": s}
+    # la mappa ferma già ogni camion oltre 12 t: due righe da 7,5 t salvo destinazione, una per senso, non lo aprono (E, 30/12/2026)
+    o = {"maxweightrating:hgv": "12"}; assert metti(o, (7.5, d, 1), (7.5, d, -1)) == o == metti(o, (7.5, d, 0))
+    o = {"maxweightrating:hgv:backward": "12"}; assert metti(o, (7.5, d, 0)) == {**o, "maxweightrating:hgv:forward": "7.5", "maxweightrating:hgv:forward:conditional": s}
+    assert metti({}, (7.5, d, 1), (7.5, d, -1)) == {"maxweightrating:hgv": "7.5", "maxweightrating:hgv:conditional": s}
+    # un divieto solo dei camion senza deroga dopo uno con la deroga
+    assert metti({}, (7.5, d, 0, {"solo_camion": True}), (3.5, None, 0, {"solo_camion": True})) == {"maxweightrating:hgv": "3.5"}
+
+
+def prova_strada_accanto():
+    """La linea ufficiale e la strada giusta: non quella parallela, né quella col senso unico contrario di fianco."""
+    M_X = 1 / (111320 * 0.6947); n = lambda x, base: [(base + i, (9.0 + x * M_X, 46.0 + i * 50 * M)) for i in range(9)]
+    linea = [[[9.0, 46.0], [9.0, 46.0 + 400 * M]]]; r = {"fonte": "x", "id": "x", "tipo": "altezza", "m": 3.4, "eccetto": None, "verso": 0, "linee": linea}
+    su = lambda r, *vie: {v.id for v, _, _ in colloca.Rete(list(vie)).copri({**r})[0]}
+    # Jan Steenstraat ad Almere: 3,4 m di una ciclabile a 23 m. Se la fonte dice il nome della via, la distanza conta meno
+    lontana = via(1, n(20, 0), name="Jan Steenstraat", highway="residential"); assert su(r, lontana) == set() and su({**r, "strada": "Jan Steenstraat"}, lontana) == {1} and su(r, via(1, n(8, 0), highway="residential")) == {1}
+    # il passaggio sotto il palazzo è una stradina: la via che gli sta sopra non c'entra
+    sotto, sopra = via(2, n(0, 100), highway="service", tunnel="building_passage"), via(3, n(6, 200), highway="residential", bridge="yes"); assert su(r, sotto, sopra) == {2}
+    # un divieto verso nord accanto a un senso unico verso sud: la via B, a due sensi, è un'altra strada; se è senza nome può essere l'altra carreggiata
+    r = {**r, "tipo": "massa", "t": 3.5, "verso": 1}; A = via(4, n(0, 300), name="Via A", highway="tertiary", oneway="-1")
+    assert su(r, A, via(5, n(9, 400), name="Via B", highway="tertiary")) == set() and su(r, A, via(5, n(9, 400), name="Via A", highway="tertiary", oneway="yes")) == {5} == su(r, A, via(5, n(9, 400), highway="tertiary", oneway="yes"))
+
+
 def prova_senso_unico():
     u = lambda classe="secondary", **t: colloca.senso_unico({k.replace("__", ":"): x for k, x in t.items()}, classe)
     assert u() == 0 and u(oneway="yes") == 1 and u(oneway="-1") == -1 == u(oneway="-1", junction="roundabout") and u("motorway") == 1 and u("motorway", oneway="no") == 0
