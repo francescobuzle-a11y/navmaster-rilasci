@@ -54,6 +54,17 @@ def sigla(s):
     s = re.sub(r"[\s\-./]", "", s or "").upper(); return RADIALI.get(s, s)
 
 
+def senso_unico(tag, classe):
+    """1 o -1 se la strada si percorre in un senso solo, 0 se in tutti e due; come il motore (WayDirections): un senso unico disegnato al contrario resta tale
+    anche in rotatoria. «motor_vehicle:backward=no» è un senso unico scritto in un altro modo: una deroga di quel senso (`hgv:backward:conditional`) aprirebbe
+    al camion il contromano. Un divieto del solo camion (`hgv:backward=no`) no: lì le auto ci passano, e la strada resta a due sensi."""
+    o = next((tag[k] for k in ("oneway:motor_vehicle", "oneway:vehicle", "oneway") if k in tag), "")
+    if o in ("-1", "reverse"): return -1
+    if o in ("yes", "1", "true") or tag.get("junction") == "roundabout" or (classe == "motorway" or tag.get("junction") == "circular") and o != "no": return 1
+    avanti, indietro = (f"hgv:{x}" not in tag and next((tag[f"{k}:{x}"] for k in ("motor_vehicle", "vehicle", "access") if f"{k}:{x}" in tag), None) == "no" for x in ("forward", "backward"))
+    return indietro - avanti
+
+
 class Via:
     __slots__ = ("id", "nodi", "punti", "tag", "sigle", "classe", "senso", "coperti", "zone")
 
@@ -61,8 +72,7 @@ class Via:
         self.id, self.nodi, self.punti, self.tag = id, nodi, punti, tag
         self.sigle = sigle(tag.get("ref")) | sigle(tag.get("nat_ref")) | sigle(tag.get("old_ref") if "ref" not in tag else None)
         self.classe = tag["highway"].replace("_link", "")
-        # come il motore (WayDirections.oneway): un senso unico disegnato al contrario resta tale anche in rotatoria
-        o = tag.get("oneway", ""); self.senso = -1 if o in ("-1", "reverse") else 1 if o in ("yes", "1", "true") or tag.get("junction") == "roundabout" or (self.classe == "motorway" or tag.get("junction") == "circular") and o != "no" else 0
+        self.senso = senso_unico(tag, self.classe)
         self.coperti, self.zone = {}, {}
 
 

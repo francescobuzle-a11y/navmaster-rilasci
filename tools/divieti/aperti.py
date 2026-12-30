@@ -511,8 +511,8 @@ def lt_cartelli(leggi):
         if SOPRA in lato or "kintamos" in s: continue                       # pannelli luminosi e cartelli su una corsia: non sono un divieto fisso
         if a["kryptis"] in (1, 2) and a["vietakm"] is not None:
             v = sorted(pietre.get(a["kelionr"], ()), key=lambda y: abs(y[0] - a["vietakm"])); prima = next((y for y in v if y[0] < a["vietakm"]), None); dopo = next((y for y in v if y[0] >= a["vietakm"]), None)
-            # all'inizio e in fondo alla strada, cioè nei paesi, una delle due pietre manca: valgono le due più vicine dalla stessa parte
-            q = [y for y in ((prima, dopo) if prima and dopo else sorted(v[:2])) if abs(y[0] - a["vietakm"]) < 3]
+            # all'inizio e in fondo alla strada, cioè nei paesi, una delle due pietre manca: valgono le due più vicine dalla stessa parte, se la prima è lì accanto
+            q = [y for y in ((prima, dopo) if prima and dopo else sorted(v[:2]) if v and abs(v[0][0] - a["vietakm"]) < 1 else ()) if abs(y[0] - a["vietakm"]) < 3]
             if len(q) == 2 and q[0][0] < q[1][0]: r = round(rotta(q[0][1], q[1][1]) + (180 if a["kryptis"] == 2 else 0)) % 360
         m = re.search(r"(\d+)\s*t\b", s)
         rr.append(riga("lt-cartelli", str(a["objectid"]), punto=p, rotta=r, strada=a["kelionr"] if r is not None or a["kryptis"] in (1, 2) else None, minore="Nuova" in lato, cerca=5000, tipo="camion", t=float(m[1]) if m else 3.5,

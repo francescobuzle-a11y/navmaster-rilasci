@@ -124,6 +124,35 @@ def prova_anas_divieti():
     assert leggi(OGGETTO="la limitazione non riguarda i veicoli destinati alle operazioni di carico e scarico e diretti nel centro abitato")[0][0]["eccetto"] == "destinazione"
     # i soli trasporti eccezionali non sono il camion normale
     assert anas_di("divieto di transito a partire dal 01/01/2026 Interesserà: tutti veicoli eccezionali e trasporti in condizioni di eccezionalità aventi massa superiore a 33t") == []
+    # «apertura al traffico: tutti tranne i veicoli sopra 7,5 t» (SS51, 217/2019/VE) è vecchia: non è un divieto, ma non sparisce in silenzio
+    r, s = leggi_ordini([ordine("apertura al traffico a partire dal 02/12/2019 interesserà: tutti tranne tutti veicoli aventi massa superiore a 7.5t")])
+    assert not r and len(s) == 1 and "da guardare" in s[0], (r, s)
+
+
+def leggi_ordini(o):
+    return raccogli.anas(Finta(**{f"it-anas-{x}1.json": json.dumps({"esito": True, "tot_pagine": 1, "results": o if x == "T" else []}).encode() for x in "TE"}))
+
+
+def prova_anas_corsie():
+    """398/2022/VE, ponte della SS16 al km 51: oltre 26 t sulla corsia di marcia no, in mezzo sì e per obbligo; oltre 86 t su nessuna."""
+    chi = lambda t: f"a partire dal 16/12/2022 dalle ore 00:00 Interesserà: tutti gli autoveicoli veicoli aventi massa superiore a {t}t"
+    tratta = lambda corsia, cosa, km="51+150 al km 51+250": f"L'Ordinanza sarà applicata alla tratta SS 16 ADRIATICA dal km {km} {corsia} , attuando i seguenti provvedimenti: {cosa} "
+    marcia = tratta("sulla corsia di marcia", "divieto di transito " + chi(26)); centro = tratta("sulla corsia centrale", "distanza minima obbligatoria 25m passaggio obbligatorio " + chi(26))
+    tutte = tratta("su tutte le corsie", "divieto di transito " + chi(86)); o = lambda *p: {**ordine("", "398/2022/VE"), "RIEPILOGO": "".join(p)}
+    r, s = leggi_ordini([o(marcia, centro, tutte)]); assert [x["t"] for x in r] == [86] and any("corsia di marcia" in x for x in s), (r, s)
+    # senza l'obbligo di passare in mezzo, o se l'obbligo è di altri camion o di un altro tratto, il divieto resta
+    for altro in ("", tratta("sulla corsia centrale", "passaggio obbligatorio " + chi(44)), tratta("sulla corsia centrale", "passaggio obbligatorio " + chi(26), "60+000 al km 61+000")):
+        assert [x["t"] for x in leggi_ordini([o(marcia, altro, tutte)])[0]] == [26, 86], altro
+
+
+def prova_anas_ponte():
+    """760/2026/AN: il cavalcavia fra la A14 e la SS16 ad Ancona Sud. I km sono anche delle strade a raso, che restano aperte: conta il disegno del ponte."""
+    t = ("L'Ordinanza sarà applicata alla tratta SS 16 ADRIATICA dal km 307+050 al km 307+350 si veda Tavola 2 allegata attuando i seguenti provvedimenti: chiusura al traffico a partire dal 04/12/2026 "
+         "dalle ore 15:00 fino al 31/05/2027 alle ore 24:00 Interesserà: tutti gli autoveicoli veicoli aventi massa superiore a 3,5t")
+    o = {**ordine("", "760/2026/AN"), "RIEPILOGO": t, "OGGETTO": "restringimento della carreggiata del cavalcavia in uscita dalla A14"}
+    (r,), s = leggi_ordini([o]); assert r["t"] == 3.5 and r["fino"] == "2027-05-31" and "km" not in r and len(r["linee"]) == 1 and not s, (r, s)
+    # se l'ordinanza cambia, il ponte scritto a mano non vale più: torna fra quelle da leggere
+    r, s = leggi_ordini([{**o, "RIEPILOGO": t.replace("3,5t", "7,5t")}]); assert not r and len(s) == 1, (r, s)
 
 
 def prova_romania():
@@ -222,6 +251,15 @@ def prova_cartelli():
     vicino(geo.lunga(a["linee"][0]), 740, 5); vicino(geo.lunga(b["linee"][0]), 740, 5)
     # da solo: fino all'incrocio, e solo nel suo verso; chi guarda di traverso non è di questa strada
     assert c["_segno"] == "solo" and c["verso"] == 1; vicino(geo.lunga(c["linee"][0]), 340, 5); assert d["linee"] == []
+    # la rotta presa dalle pietre chilometriche è storta dove la strada curva (1521 a Jonava, 4509): sulla strada col suo numero vale il senso più vicino; di
+    # traverso, tutti e due. Su una strada qualunque no, e mai la carreggiata opposta
+    k = [colloca.Via(1, vie[0].nodi, vie[0].punti, {**vie[0].tag, "ref": "1521"}), *vie[1:]]
+    for q, strada, nord in ((58, "1521", {True}), (122, "1521", {False}), (95, "1521", {True, False}), (58, None, set())):
+        f = seg(200, q, tipo="camion", t=3.5, **({"strada": strada} if strada else {})); cartelli.stende([f], colloca.Rete(k), colloca.sigla)
+        letti = {l[0][1] < l[-1][1] for l in f["linee"]} if f["verso"] >= 0 else {l[0][1] > l[-1][1] for l in f["linee"]}
+        assert (letti and {True, False} if f["verso"] == 0 else letti) == nord, (q, strada, f)
+    k = [colloca.Via(1, vie[0].nodi, vie[0].punti, {**vie[0].tag, "ref": "1521", "oneway": "yes"}), *vie[1:]]
+    f = seg(30, 122, tipo="camion", t=3.5, strada="1521"); cartelli.stende([f], colloca.Rete(k), colloca.sigla); assert f["linee"] == [], f
     # un cartello subito prima dell'incrocio parla della strada dopo
     e = seg(385, 0, t=5.5); cartelli.stende([e], colloca.Rete(vie), colloca.sigla); assert geo.lunga(e["linee"][0]) > 100, e
 
@@ -463,7 +501,7 @@ def prova_zone():
     for d, T in (("testi", zone.GIP | zone.SALISBURGO), ("inizi", zone.OOE)):
         for t, (_, x) in T.items(): assert all(("?" in c) == (zone.RESTO in x) for c in dati[d][zone.spazi(t)].values()), t
     resto = {t for d in ("testi", "inizi") for t, x in dati[d].items() if any("?" in c for c in x.values())}
-    assert all(t in resto for t in [*dati["testi"], *dati["inizi"]] if re.search(r"\bdiv\b|\.\.\.|,$|Sopron|Pellendorf|Irnding|Bezirk Bruck,|Gem\. Berg|B159: |Schärding", t)) and len(resto) == 13, len(resto)
+    assert all(t in resto for t in [*dati["testi"], *dati["inizi"]] if re.search(r"\bdiv\b|\.\.\.|,$|Sopron|Pellendorf|Irnding|Bezirk Bruck,|Gem\. Berg|B159: |Schärding", t)) and len(resto) == 14, len(resto)
     assert {zone.gruppo(t) for t in zone.GIP if "Wattens" in t} == {"il wattens"}
     assert colloca.codici_zone("0 7.5 Z:?,AT-704/Q:AT-5") == {"AT-704", "AT-5"}
     b156 = f("B156_1" + zone.DURCH); assert {"AT-404", "AT-5"} < set(b156["Z"]) and len(b156["Q"]) == 10 and "AT-412" not in b156["Z"]          # l'ordinanza di Braunau
@@ -494,12 +532,29 @@ def prova_sbg():
     assert [x["strada"] for x in buone] == ["L102", "L242", "B159"] and len(scarti) == 2
 
 
+def prova_senso_unico():
+    u = lambda classe="secondary", **t: colloca.senso_unico({k.replace("__", ":"): x for k, x in t.items()}, classe)
+    assert u() == 0 and u(oneway="yes") == 1 and u(oneway="-1") == -1 == u(oneway="-1", junction="roundabout") and u("motorway") == 1 and u("motorway", oneway="no") == 0
+    # contromano per tutti è un senso unico; per il solo camion, o per i due sensi, no; e se il camion ha la sua corsia contromano ci va
+    assert u(vehicle__backward="no") == 1 and u(motor_vehicle__forward="no") == -1 and u(oneway__motor_vehicle="yes") == 1 and u(oneway="yes", oneway__motor_vehicle="no") == 0
+    assert u(hgv__backward="no") == 0 and u(access__backward="no", hgv__backward="yes") == 0 and u(vehicle__backward="no", vehicle__forward="no") == 0 and u(vehicle__backward="destination") == 0
+    # un divieto col suo «salvo destinazione» scritto per il contromano non lo apre
+    v = colloca.Via(1, [0, 1], [(9.0, 46.0), (9.0, 46.01)], {"highway": "secondary", "ref": "B1", "hgv": "no", "vehicle:backward": "no"})
+    assert colloca.sensi(v, -1) == colloca.sensi(v, 1) == (1,)
+
+
 def prova_gip():
     import gip
     f = lambda d, e: gip.sensi({"TRUCK_RESTRICTION_DIRECTION": d}, {"EDGE_DIRECTION": e})
     assert f("1", "1") == (1,) and f("1", "0") == (-1,) and f("2", "1") == (1, -1) == f("2", "0")
     import gzip; r = [x for x in json.load(gzip.open(os.path.join(os.path.dirname(os.path.abspath(raccogli.__file__)), "at-gip.json.gz")))["divieti"] if x["codice"].startswith("AT4_BR_B156")]
     assert r and all(x["verso"] == 0 for x in r)                      # B156 fra Lamprechtshausen e Braunau
+    # B311 da Lofer a Lend: il GIP ha un senso solo, l'ordinanza vieta nei due. Ogni altra strada del Salisburghese li ha tutti e due, e così deve restare
+    righe = raccogli.austria_gip(set())[0]; assert all(x["verso"] == 0 for x in righe if "AT5_ZE_22_01" in x["testo"]) and any("AT5_ZE_22_01" in x["testo"] for x in righe)
+    km = {}
+    for x in righe:
+        if (c := re.search(r"AT5_\w+?(?=_\d+\b)", x["testo"])): km.setdefault(c[0], {0: 0, 1: 0, -1: 0})[x["verso"]] += geo.lunga(x["linee"][0]) if len(x["linee"]) == 1 else sum(map(geo.lunga, x["linee"]))
+    assert len(km) > 20 and not [c for c, k in km.items() if abs(k[1] - k[-1]) > 3000], [c for c, k in km.items() if abs(k[1] - k[-1]) > 3000]
     # l'elenco del Land non ha tutte le strade: quelle che gli mancano restano dall'archivio nazionale
     n = lambda *alta: {x.get("strada") for x in raccogli.austria_gip(set(alta))[0] if "AT4_BR_" in x["testo"]}
     assert {"B156", "B147", "L505", "B148"} <= n() and "B148" not in n("B148") and {"B156", "B147", "L505"} <= n("B148")

@@ -86,9 +86,16 @@ def aggancia(r, griglia, sigla):
         if v.classe == "motorway" and mia not in v.sigle: continue                       # un cartello sulla complanare non chiude l'autostrada
         if r.get("minore") and numerata(v): continue
         q = rotta(a, b); versi = [w for w in (1, -1) if not v.senso or v.senso == w]
-        if r.get("rotta") is not None: versi = [w for w in versi if scarto(q if w > 0 else q + 180, r["rotta"]) < 50]
+        storta = False
+        if r.get("rotta") is not None:
+            giusti = [w for w in versi if scarto(q if w > 0 else q + 180, r["rotta"]) < 50]
+            # la rotta viene dalle pietre chilometriche, e nei paesi la strada curva: su quella col numero del cartello decide il senso che ci va più vicino.
+            # Prima si scartava proprio lei, e il 3,5 t di Jonava spariva o finiva su una traversa (1521 e 4509, 30/12/2026)
+            storta = not giusti and bool(mia) and mia in v.sigle
+            vicini = [w for w in versi if scarto(q if w > 0 else q + 180, r["rotta"]) <= 100] if storta else []
+            versi = giusti or [w for w in vicini if scarto(q if w > 0 else q + 180, r["rotta"]) < 80] or vicini      # di traverso non dice niente: tutti e due
         if not versi: continue
-        p = (bool(mia) and mia not in v.sigle, d + (10 if v.classe == "service" else 0))
+        p = (bool(mia) and mia not in v.sigle, storta, d + (10 if v.classe == "service" else 0))
         if m is None or p < m[0]: m = (p, v, i, t, versi)
     return m and m[1:]
 

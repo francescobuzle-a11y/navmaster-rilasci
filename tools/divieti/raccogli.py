@@ -210,7 +210,9 @@ def austria_alta(leggi):
 
 
 # Il nome dice un senso («Richtung Osten»), il disegno l'altro, e il divieto gemello non c'è. Senza l'ordinanza non si sa chi ha ragione: vale nei due sensi.
-GIP_DUBBI = ("AT3_KU_14_01_16", "AT3_KR_ME_19_01_2", "AT5_SL_26_01", "AT7_IL_26_02_3", "AT1_BL_12_01_2")
+# La B311 fra Lend e Lofer: tutte le altre strade del Salisburghese hanno i due sensi in due codici, a lei manca il secondo; l'ordinanza della BH Zell am
+# See (12/06/2007, 30608/367143/45-2007) vieta «im gesamten Bereich des Bezirkes», e chi veniva da Lofer passava per 61 km (30/12/2026).
+GIP_DUBBI = ("AT5_ZE_22_01_1", "AT5_ZE_22_01_2", "AT5_ZE_22_01_3", "AT3_KU_14_01_16", "AT3_KR_ME_19_01_2", "AT5_SL_26_01", "AT7_IL_26_02_3", "AT1_BL_12_01_2")
 
 
 def austria_gip(alta):
@@ -316,6 +318,17 @@ ALTRA_STRADA = re.compile(r"\bsull[ae] complanar[ei]|\bsulla strada (?:comunale|
 ALTRA_STRADA_QUI = re.compile(ALTRA_STRADA.pattern + r"|\bdella strada (?:comunale|provinciale|vicinale|poderale|interpoderale)")
 
 
+# «divieto oltre 26 t sulla corsia di marcia, passaggio obbligatorio sulla corsia centrale» (ponte della SS16 al km 51, 398/2022/VE): quei camion passano, in
+# mezzo e distanziati. Il divieto vero è quello dello stesso ponte «su tutte le corsie», a 86 t
+CORSIA_SOLA = re.compile(r"\bsulla corsia di (?:marcia|destra)\b")
+OLTRE_T = re.compile(r"massa[a-z ]*superiore a\s*([\d.,]+)\s*t")
+
+# Il divieto è di un ponte solo, che i km della strada non distinguono dalle carreggiate a raso lì accanto. 760/2026/AN, 3,5 t fino al 31/05/2027, la ripete
+# l'avviso AN 3784/2026 «direzione: entrambe»: il cavalcavia «in uscita dalla A14» ad Ancona Sud, km 307+150, è la way 28087500 di OpenStreetMap. Contati lungo
+# la strada, il ponte accanto (28620785) sta ai km 306,84-307,01, fuori dal tratto, e porta alla Variante Sud: resta aperto (30/12/2026)
+ANAS_PONTI = {"760/2026/AN": ("SS16", 3.5, [[[13.51488, 43.53398], [13.51381, 43.53344]]])}
+
+
 def anas_strade(testo):
     """I tratti di una frase ANAS: (strada, da km, a km, verso, mete). Quelli su una corsia che il camion non usa restano fuori (SS47 Valsugana, 28/12/2026:
     3,5 t sulla sola corsia di sorpasso, a destra si passa fino a 44 t)."""
@@ -350,12 +363,25 @@ def anas(leggi):
         oggetto = piatto(pulito(o.get("OGGETTO") or ""))
         # «trova applicazione in caso di neve o di strada ghiacciata»: d'estate, e d'inverno col sereno, si passa (SS650 Trignina, SS16, SS17, 28/12/2026)
         if piatto(o.get("CAUSA_DETT") or "") == "neve" or SOLO_NEVE.search(oggetto): scarti.append(f"{o['NUMERO_ORDINANZA']}: vale solo con la neve o il ghiaccio"); continue
+        ponte = ANAS_PONTI.get(o["NUMERO_ORDINANZA"])
+        if ponte:
+            tutto = piatto(pulito(o["RIEPILOGO"])); fine = re.search(r"chiusura al traffico a partire dal (\d\d)/(\d\d)/(\d{4}).{0,40}? fino al (\d\d)/(\d\d)/(\d{4})", tutto)
+            if fine and numero((OLTRE_T.search(tutto) or [0, "0"])[1]) == ponte[1]:
+                out.append(riga("anas", f"{o['NUMERO_ORDINANZA']} {ponte[0]} ponte", strada=ponte[0], linee=ponte[2], t=ponte[1], dal="-".join(fine.group(3, 2, 1)), fino="-".join(fine.group(6, 5, 4)),
+                                testo=f"Ordinanza {o['NUMERO_ORDINANZA']}"))
+                continue
         if m := ALTRA_STRADA.search(oggetto): scarti.append(f"{o['NUMERO_ORDINANZA']}: di un'altra strada: {oggetto[max(0, m.start() - 60):m.end() + 50]}"); continue
-        for pezzo in re.split(r"L'Ordinanza sarà applicata all[ae] seguent[ei] tratt[ae]:?|L'Ordinanza sarà applicata alla tratta", pulito(o["RIEPILOGO"]))[1:]:
-            testa, _, coda = pezzo.partition("attuando i seguenti provvedimenti")
+        pezzi = [x.partition("attuando i seguenti provvedimenti")[::2] for x in
+                 re.split(r"L'Ordinanza sarà applicata all[ae] seguent[ei] tratt[ae]:?|L'Ordinanza sarà applicata alla tratta", pulito(o["RIEPILOGO"]))[1:]]
+        obbligo = {(s[:3], numero(m[1])) for testa, coda in pezzi if "passaggio obbligatorio" in coda and (m := OLTRE_T.search(piatto(coda))) for s in anas_strade(testa)}
+        for testa, coda in pezzi:
             pp = piatto(coda)
             # «chiusura al traffico … interesserà i veicoli sopra 3,5 t» è un divieto di transito scritto in un altro modo (SS16 al km 307, 760/2026/AN)
-            if "divieto di transito" not in pp and "chiusura al traffico" not in pp: continue
+            if "divieto di transito" not in pp and "chiusura al traffico" not in pp:
+                # «apertura al traffico … tutti tranne i veicoli sopra 3,5 t»: un divieto scritto al contrario, ma sono vecchie (SS685 del 2019, SS51 di Longarone) e
+                # nessuno le ha chiuse. Vanno guardate, non credute
+                if "apertura al traffico" in pp and re.search(r"tranne[^.]*superiore a", pp): scarti.append(f"{o['NUMERO_ORDINANZA']}: da guardare, apertura con un'eccezione: {pp[-90:]}")
+                continue
             # «divieto di transito, divieto di sorpasso» in un'ordinanza che spiega solo il sorpasso: chiudeva ai camion la SS685 (749/2026/AN)
             if "divieto di sorpasso" in pp and "divieto di sorpasso" in piatto(testa) and "transito" not in piatto(testa): scarti.append(f"{o['NUMERO_ORDINANZA']}: solo divieto di sorpasso"); continue
             chi = pp.partition("interessera")[2]
@@ -378,6 +404,8 @@ def anas(leggi):
                   "autorizzati" if re.search(r"(?:tranne|eccett|esclus)[^.]{0,60}autorizzat", pp + piatto(testa)) else None
             if not ecc and re.search(r"(?:non riguarda|esclus|eccezione|eccett|tranne)[^.]{0,80}(?:carico e scarico|resident|frontist|destinat|dirett[ie] )", oggetto): ecc = "destinazione"
             tr = anas_strade(testa)
+            if CORSIA_SOLA.search(piatto(testa)) and tr and all((x[:3], y[1].get("t")) in obbligo for x in tr for y in limiti):
+                scarti.append(f"{o['NUMERO_ORDINANZA']}: solo sulla corsia di marcia, in mezzo si passa: {pp[-70:]}"); continue
             if not tr: scarti.append(f"{o['NUMERO_ORDINANZA']}: tratto non letto: {testa[:110]}")
             for (s, a, b, v, mete), (tipo, quanto) in ((x, y) for x in tr for y in limiti):
                 misura = quanto.get("t") or quanto.get("m") or ""

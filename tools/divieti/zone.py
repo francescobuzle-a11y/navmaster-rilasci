@@ -97,7 +97,7 @@ GIP = {
     "JO - B159 ausgenommen Ziel- und Quellverkehr: Gem: Bischofshofen": ("ZQ", g("Bischofshofen")),
     "JO - B99 ausgenommen Ziel- und Quellverkehr: Gem: Eben im Pongau": ("ZQ", g("Eben im Pongau")),
     "S - B99 ausgenommen Ziel- und Quellverkehr: Pongau/Lungau": ("ZQ", b("St. Johann im Pongau, Tamsweg")),      # i due Gaue sono i due distretti
-    "S - L107 ausgenommen Ziel- und Quellverkehr: Gem: Hof, Koppl, Ebenau, Adnet, Krispl, Faistenau, Hintersee": ("ZQ", g("Hof bei Salzburg, Koppl, Ebenau, Adnet, Krispl, Faistenau, Hintersee")),
+    "S - L107 ausgenommen Ziel- und Quellverkehr: Gem: Hof, Koppl, Ebenau, Adnet, Krispl, Faistenau, Hintersee": ("ZQ", g("Hof bei Salzburg, Koppl, Ebenau, Adnet, Krispl, Faistenau, Hintersee") + [RESTO]),      # e le parti di Hallein e Oberalm che non hanno un'altra strada
     "SL - B1 ausgenommen Ziel- und Quellverkehr: Gemeinden: Straßwalchen,Neumarkt,Lochen,Lengau / Bez: Vöcklabruck": ("ZQ", g("Straßwalchen, Neumarkt am Wallersee, Lochen am See, Lengau") + b("Vöcklabruck")),
     "SL - B1 ausgenommen Ziel- und Quellverkehr: Land Salzburg / OÖ-Bez: Braunau,Vöcklabruck,Ried / Bayern": ("ZQ", [SBG] + b("Braunau, Vöcklabruck, Ried") + INN),
     "SL - B147 ausgenommen Ziel- und Quellverkehr: Land: Salzburg / Bez: Braunau, Vöcklabruck, Ried/Innkreis": ("ZQ", [SBG] + b("Braunau, Vöcklabruck, Ried") + INN),
