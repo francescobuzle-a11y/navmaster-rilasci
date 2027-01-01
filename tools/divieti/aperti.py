@@ -8,7 +8,7 @@ divieto comincia, non dove finisce: fin dove arriva lo decide chi mappa, sulla r
 «non detto» sui tratti lunghi: queste fonti danno il limite ma quasi mai le eccezioni, e un tratto di strada abitato senza
 eccezione scritta è quasi sempre «eccetto residenti e consegne». I tratti corti (ponti, strettoie) restano divieti pieni.
 """
-import csv, html, io, json, math, re, struct
+import csv, html, io, json, math, os, re, struct
 import geo
 from cartelli import rotta, scarto
 from concurrent.futures import ThreadPoolExecutor
@@ -566,7 +566,23 @@ def renania(leggi):
         chi = [n for n, k in (("residenti", ("1020_30", "1020_12")), ("consegne", ("1026_35",)), ("locale", ("1053_36", "1053_37")), ("autobus", ("1024_14",)), ("agricoli", ("1026_36", "1026_37", "1026_38"))) if si(*k)]
         ecc = "destinazione" if set(chi) & {"residenti", "consegne", "locale"} else None
         out.append(riga("sevas", f"{x['segment_id']}-{x['restrkn_id']}", osm=int(x["osm_id"]) if x["osm_id"].isdigit() else None, linee=l, verso={"1": 1, "2": -1}.get(x["fahrtri"], 0), eccetto=eccezione(lim, l, ecc), orari=" ".join(filter(None, (gg, ",".join(ore)))), testo=x["name"], **({"chi": chi} if chi else {}), **lim))
-    return {"sevas": (out, scarti)}
+    return out, scarti
+
+
+def note(paese):
+    """I divieti che né la mappa né un elenco ufficiale dicono, scritti a mano in <paese>-noti.json: ogni riga porta le sue fonti e il suo dubbio. Oltre quel peso
+    non si passa di lì da una parte all'altra; chi carica o consegna sì."""
+    q = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{paese}-noti.json")
+    if not os.path.exists(q): raise Illeggibile(f"manca {paese}-noti.json")
+    return [riga("noti", r["id"], strada=r["strada"], t=r["t"], linee=r["linee"], solo_camion=True, eccetto="destinazione", testo=r["testo"]) for r in json.load(open(q, encoding="utf8"))["divieti"]], []
+
+
+def germania(leggi):
+    out = {}
+    for f, k in (("sevas", lambda: renania(leggi)), ("noti", lambda: note("de"))):
+        try: out[f] = k()
+        except (Illeggibile, KeyError, ValueError) as e: out[f] = Illeggibile(str(e)[:160])
+    return out
 
 
 # ---------------------------------------------------------------- Spagna
@@ -645,4 +661,4 @@ def boe_catalogna(t):
     return out, scarti
 
 
-PAESI = {"netherlands": olanda, "belgium": fiandre, "france": francia, "norway": norvegia, "estonia": estonia, "latvia": lettonia, "lithuania": lituania, "germany": renania, "spain": spagna}
+PAESI = {"netherlands": olanda, "belgium": fiandre, "france": francia, "norway": norvegia, "estonia": estonia, "latvia": lettonia, "lithuania": lituania, "germany": germania, "spain": spagna}

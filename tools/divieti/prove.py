@@ -624,6 +624,15 @@ def prova_strada_accanto():
     assert su(r, via(8, n(-3, 700), name="Allées Courbet", highway="tertiary", oneway="-1"), via(9, n(4, 800), name="Avenue Magnan", highway="tertiary", oneway="yes")) == {9}
 
 
+def prova_noti():
+    """Il passo Riedberg, scritto a mano: resta anche se SEVAS non risponde, lascia passare chi consegna, e sta sulla strada del passo nei due sensi."""
+    def muto(nome, *a): raise base.Illeggibile("non risponde")
+    d = aperti.germania(muto); assert isinstance(d["sevas"], base.Illeggibile)
+    (r,), scarti = d["noti"]; assert not scarti and (r["t"], r["eccetto"], r["solo_camion"], r["verso"], r["strada"]) == (19, "destinazione", True, 0, "OA9"), r
+    vicino(geo.lunga(r["linee"][0]), 11699, 60)
+    for x in json.load(open(os.path.join(os.path.dirname(os.path.abspath(aperti.__file__)), "de-noti.json"), encoding="utf8"))["divieti"]: assert x["fonti"] and x["letto"] and x["dubbio"]
+
+
 def prova_bdtopo_verso():
     """In BD TOPO il verso è quello in cui la strada si percorre: se OSM la disegna al contrario il divieto è comunque suo, nel senso in cui si va."""
     M_X = 1 / (111320 * 0.6947); n = lambda x, base: [(base + i, (9.0 + x * M_X, 46.0 + i * 50 * M)) for i in range(9)]
