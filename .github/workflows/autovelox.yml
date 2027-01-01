@@ -15,6 +15,13 @@ on:
       region:
         description: "tutti, o Paesi separati da virgola (gli id di data/countries.json)"
         default: "tutti"
+      ref:
+        description: "ramo dell'app da cui prendere il programma"
+        default: "main"
+      prova:
+        description: "solo prova: i file restano nel lavoro (artefatti), ai tablet non va niente"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -43,7 +50,7 @@ jobs:
         with:
           repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
-          ref: main
+          ref: ${{ github.event.inputs.ref || 'main' }}
           sparse-checkout: data
       - id: m
         run: |
@@ -75,11 +82,12 @@ jobs:
         with:
           repository: francescobuzle-a11y/navtud
           ssh-key: ${{ secrets.APP_DEPLOY_KEY }}
-          ref: main
+          ref: ${{ github.event.inputs.ref || 'main' }}
           sparse-checkout: data
       - name: Estratto e autovelox
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool >/dev/null
+          pip install -q osmium   # data/camera_roads.py: each camera on its road, in its direction
           # Geofabrik, else geo2day.com, openstreetmap.fr, Europe from the GWDG mirror
           bash data/osm_extract.sh "${{ matrix.region }}" region.osm.pbf
           osmium tags-filter region.osm.pbf n/highway=speed_camera n/enforcement n/red_light_camera -o cams.osm.pbf --overwrite
@@ -88,11 +96,27 @@ jobs:
           mkdir -p out
           python3 data/build_limits.py cams.geojsonseq "out/autovelox-${{ matrix.region }}.sqlite" "${{ matrix.region }}" --cameras-only
           ls -la out
+          # a broken extract or a source gone must not empty the map of a country
+          gh release download autovelox -p "autovelox-${{ matrix.region }}.sqlite" -O prima.sqlite || true
+          python3 - prima.sqlite "out/autovelox-${{ matrix.region }}.sqlite" <<'PY'
+          import os, sqlite3, sys
+          def n(f): return sqlite3.connect(f).execute("SELECT COUNT(*) FROM limits WHERE kind LIKE 'speed_camera%'").fetchone()[0]
+          new, old = n(sys.argv[2]), n(sys.argv[1]) if os.path.exists(sys.argv[1]) else 0
+          print(f"autovelox: {old} prima, {new} adesso")
+          sys.exit(1 if old > 20 and new < old * 0.7 else 0)
+          PY
+          [ "${{ github.event.inputs.prova }}" = "true" ] && exit 0
           for t in 1 2 3; do gh release upload autovelox "out/autovelox-${{ matrix.region }}.sqlite" --clobber && break; [ $t = 3 ] && exit 1; sleep $((t * 20)); done
+      - if: always() && github.event.inputs.prova == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: autovelox-${{ matrix.region }}
+          path: out
+          retention-days: 3
 
   index:
     needs: build
-    if: always()
+    if: always() && github.event.inputs.prova != 'true'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
