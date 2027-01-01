@@ -631,6 +631,9 @@ def prova_noti():
     (r,), scarti = d["noti"]; assert not scarti and (r["t"], r["eccetto"], r["solo_camion"], r["verso"], r["strada"]) == (19, "destinazione", True, 0, "OA9"), r
     vicino(geo.lunga(r["linee"][0]), 11699, 60)
     for x in json.load(open(os.path.join(os.path.dirname(os.path.abspath(aperti.__file__)), "de-noti.json"), encoding="utf8"))["divieti"]: assert x["fonti"] and x["letto"] and x["dubbio"]
+    # una riga tolta a mano sparisce davvero; se il file non si legge resta
+    u = lambda n: [x["fonte"] for x in raccogli.unisci("germany", {"noti": n}, {"fonti": {"noti": {"letto": "2027-01-01"}}, "divieti": [r]}, "2027-01-02")[0]["divieti"]]
+    assert u(([], [])) == [] and u(base.Illeggibile("x")) == ["noti"] == u(([r], [])), (u(([], [])), u(([r], [])))
 
 
 def prova_bdtopo_verso():

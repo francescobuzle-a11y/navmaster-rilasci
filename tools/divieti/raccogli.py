@@ -482,6 +482,8 @@ PAESI = {"romania": romania, "hungary": ungheria, "austria": austria, "italy": i
 # quando si cambia apposta il modo di leggere una fonte e le righe calano molto, qui il numero sale: Norvegia, 28/12/2026, 2.412 cartelli → 880 senza i preavvisi
 # e quelli già detti dall'ostacolo; la mappa era rimasta con i vecchi
 REGOLE = {"no-cartelli": 2}
+# scritte a mano qui dentro: se una riga manca l'abbiamo tolta noi, non è un elenco rotto
+A_MANO = {"noti"}
 
 
 def ha_luogo(r): return bool(r.get("linee") or r.get("punto") or r.get("strada") and r.get("km"))
@@ -498,7 +500,7 @@ def unisci(paese, nuovo, prima, ora):
             n = [r for r in n[0] if ha_luogo(r)], n[1] + [f"senza luogo: {r['id']}" for r in n[0] if not ha_luogo(r)]
         if n is None or isinstance(n, Exception): note.append(f"AVVISO {f}: non letta ({n}), restano le {len(v)} righe di prima" + (f", lette il {prima['fonti'][f]['letto'][:10]}" if v and (prima.get("fonti", {}).get(f) or {}).get("letto") else ""))
         # troppo corta: elenco rotto, a meno che le regole siano cambiate e le righe, con le scartate, ci siano ancora
-        elif v and len(n[0]) < len(v) * MENO_DI and not (regole > prima_f.get("regole", 1) and n[0] and len(n[0]) + len(n[1]) >= len(v) * MENO_DI): note.append(f"AVVISO {f}: {len(n[0])} righe contro {len(v)} di prima, restano quelle di prima")
+        elif v and f not in A_MANO and len(n[0]) < len(v) * MENO_DI and not (regole > prima_f.get("regole", 1) and n[0] and len(n[0]) + len(n[1]) >= len(v) * MENO_DI): note.append(f"AVVISO {f}: {len(n[0])} righe contro {len(v)} di prima, restano quelle di prima")
         else: righe, scarti = n
         if righe is None: righe, letto, scarti, regole = v, prima_f.get("letto"), [], prima_f.get("regole", 1)
         a, b = {r["id"] for r in v}, {r["id"] for r in righe}
